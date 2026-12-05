@@ -127,7 +127,8 @@ def test_zeta_mean_follows_previous_step():
 
     class RecordingGenerator(np.random.Generator):
         def normal(self, loc=0.0, scale=1.0, size=None):
-            means.append(np.broadcast_to(loc, size).copy())
+            if size[0]:
+                means.append(np.broadcast_to(loc, size)[0].copy())
             return np.broadcast_to(loc, size) + 1.0  # deterministic unit move right
 
     rng = RecordingGenerator(np.random.PCG64(0))
