@@ -234,8 +234,11 @@ then `eta = sum w x / sum w` blows up and throws the estimate far away. The `can
 (default 0.5) rejects a test point when adding its weight would leave less than half of the summed
 magnitudes. On a 2-D parabola over 40 seeds, it brought the runs that end far from the minimizer
 from 8 to 0 with `nu = 1 + 5j` (and from 13 to 1 with `1 + 10j`) while improving the median error,
-and it rejects only a handful of points. The variant remains weak in high dimension, large noise
-can make it unreliable (the paper warns about this), and it has no gradient estimate.
+and it rejects only a handful of points. The variant remains weak in high dimension with a fixed
+imaginary part, large noise can make it unreliable (the paper warns about this), and it has no
+gradient estimate. The [analysis page](https://asmove.github.io/pybary/complex_nu/) derives why and
+how to choose `Im(nu)`: keep `Im(nu) * sd(f)` of order 1, which on the sphere means
+`Im(nu) ~ 1/sqrt(dim)`.
 
 ### Adaptive covariance (experimental)
 

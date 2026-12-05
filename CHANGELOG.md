@@ -18,6 +18,9 @@
   `minimize(..., map=...)` to evaluate each batch in parallel; `averaged` is now picklable (#113).
 - `examples/adaptive_control.py`: direct adaptive control with a drifting plant, the application
   proposed in the overview (#114).
+- Analysis of the complex-`nu` variant (`docs/complex_nu.md`, `benchmarks/complex_nu_analysis.py`):
+  closed-form discount and phase-coherence formulas for Gaussian curiosity, the dimension
+  scaling `Im(nu) ~ 1/sqrt(dim)`, bias, estimator, noise and guard experiments (#117).
 
 ### Fixed
 - Complex `nu`: the default `cancel_tol` is now 0.5. Near-cancelling weights made the complex
