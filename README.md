@@ -165,8 +165,12 @@ res.optimizer.eta                          # complex barycenter; res.x == abs(et
 res.optimizer.n_rejected                   # points rejected because weights cancelled
 ```
 
-It reduces the averaging bias noticeably in low dimension. Large noise can make it unreliable
-(the paper warns about this), and it has no gradient estimate.
+It reduces the typical averaging bias in low dimension, but the complex recursion is numerically
+sensitive and has a heavy tail: on a 2-D parabola over 40 seeds, `nu = 1 + 5j` brings the median
+error from 0.12 (real `nu = 1`) to 0.02, yet about 1 run in 5 ends far from the minimizer; with
+`nu = 1 + 2j` it is 1 run in 40. Prefer a moderate imaginary part, check `res.x_best`, or run
+several seeds and compare. Large noise can make it unreliable (the paper warns about this), and it
+has no gradient estimate.
 
 ### Adaptive covariance (experimental)
 

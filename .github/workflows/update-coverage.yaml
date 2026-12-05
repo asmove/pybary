@@ -33,3 +33,21 @@ jobs:
         with:
           files: ./coverage.xml
           verbose: true
+
+  minimum-versions:
+    # lowest versions allowed by the direct dependencies (numpy>=1.22, dev tools) on the
+    # oldest supported Python, so the declared lower bounds are actually tested (#102)
+    runs-on: ubuntu-latest
+    env:
+      UV_RESOLUTION: lowest-direct
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.10"
+      - name: Install lowest direct dependencies
+        run: uv sync
+      - name: Show resolved numpy
+        run: uv run python -c "import numpy; print('numpy', numpy.__version__)"
+      - name: Run tests
+        run: uv run pytest -q
