@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- `Barycenter.ess`: Kish's effective sample size of the weights, tracked recursively and merged
+  exactly; `min_ess` stopping criterion in `minimize` (#108).
+- `normalize=True`: scale-invariant weights `exp(-nu (f - f0) / s)` with `s` frozen after
+  `norm_window` evaluations; the search is exactly invariant to `f -> a f + b` (#109).
+- `adapt_sigma=True`: automatic curiosity scale with a 1/5 success rule against the weighted mean
+  value `fbar` (#110).
+- `minimize(..., restarts=k)` with `restart_from="best"|"perturbed"`, `restart_sigma_factor`,
+  `restart_sigma_max`; `BaryResult.runs` summarizes each run (#111).
+- Benchmark variants `bary+auto-sigma`, `bary+norm+auto`, `bary+norm+auto+restarts`.
+
+### Fixed
+- Complex `nu`: the default `cancel_tol` is now 0.5. Near-cancelling weights made the complex
+  barycenter blow up and sent about 1 run in 5 far from the minimizer with `nu = 1 + 5j`; the guard
+  removes these failures (#106).
+
 ## 0.3.0
 
 ### Fixed

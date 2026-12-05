@@ -89,17 +89,73 @@ or to evaluate several points in parallel.
 | `lambda_` | Forgetting factor in `(0, 1]`. Values `< 1` discount old points and let the estimate track a moving optimum (see `examples/tracking.py`). |
 | `project` | `None`, a `(lower, upper)` box, or a callable onto a convex set (`pybary.projections.box`, `ball`, `nonnegative`). Test points are projected, so the barycenter (a convex combination) stays feasible. |
 | `rng` | Seed or `numpy.random.Generator`. |
+| `adapt_sigma`, `success_target` | Automatic curiosity scale with a success rule (see below). The recommended starting point. |
+| `normalize`, `norm_window` | Scale-invariant weights: the search is identical for `f` and `a*f + b` (see below). |
 | `adapt_covariance`, `cov_scale`, `sigma_min` | Experimental: draw the curiosity from the weighted covariance of the test points (see below). |
+| `cancel_tol` | Complex `nu` only: guard against cancelling weights (see below). |
 
 ### `minimize` stopping criteria
 
-`iterations` (ask/tell rounds), `max_evals` (oracle calls, counting repeats), `xtol`
-(`||xhat_t - xhat_{t-window}|| < xtol`), `patience` (no improvement of `f_best` larger than
-`ftol` for that many rounds), `callback(optimizer) -> bool`. The paper does not provide a
-convergence analysis, so these are practical criteria.
+`iterations` (ask/tell rounds per run), `max_evals` (oracle calls, counting repeats, over all
+runs), `xtol` (`||xhat_t - xhat_{t-window}|| < xtol`), `patience` (no improvement of `f_best`
+larger than `ftol` for that many rounds), `min_ess` (the effective sample size of the weights
+fell below this value), `callback(optimizer) -> bool`. The paper does not provide a convergence
+analysis, so these are practical criteria. With `restarts=k`, a run stopped by stagnation is
+followed by a new one (see below); `res.runs` summarizes each run.
 
 Guidance
 --------
+
+### Recommended settings
+
+`adapt_sigma=True` is the best general-purpose setting in the benchmarks, with no tuning:
+
+```python
+minimize(f, x0, adapt_sigma=True, nu=1.0, max_evals=5000)
+```
+
+A success rule adjusts `sigma` after every evaluation: a test point is a *success* when its value
+is below `fbar`, the barycenter's weighted mean value. `sigma` grows after successes and shrinks
+after failures so that about `success_target` (1/5) of the points succeed. In the benchmarks it
+matches a hand-tuned sigma decay on Rosenbrock 30D and is the best method overall on noisy
+Rosenbrock 10D.
+
+Add `normalize=True` (with `nu` around 30) when the scale of `f` is unknown, and perturbed restarts
+for multimodal functions:
+
+```python
+minimize(f, x0, adapt_sigma=True, normalize=True, nu=30.0,
+         restarts=50, restart_from="perturbed", restart_sigma_factor=2.0, max_evals=20_000)
+```
+
+### Scale-invariant weights (`normalize`)
+
+Without normalization the weights `exp(-nu f)` depend on the units of `f`: multiplying `f` by 100
+is the same as multiplying `nu` by 100. With `normalize=True` the weights are
+`exp(-nu (f - f0) / s)`, where `f0` is the first value and `s` the standard deviation of the first
+`norm_window` values, then frozen. The search is then exactly the same for `f` and `a * f + b`
+(`a > 0`), and `nu` is dimensionless (about 30 worked across the benchmark functions). The scale
+is frozen on purpose: a scale that keeps changing makes weights from different moments of the run
+incomparable, and in tests that was much worse. In 2D the initial values can dominate the scale and
+make the weights too flat; there, prefer plain `adapt_sigma` or a larger `nu`.
+
+### Effective sample size
+
+`opt.ess` is Kish's effective sample size of the weights, `(sum w)^2 / sum w^2`: about the
+number of test points that really contribute to the barycenter. It is `n` for equal weights and 1
+when one point dominates, and serves as a diagnostic and as the `min_ess` stopping criterion.
+
+### Restarts
+
+`minimize(..., restarts=k)` starts a new run when one stops by stagnation (`patience`, `xtol` or
+`min_ess`; default `patience = 30 * dim`). Runs are not merged, since they may sit in different
+basins; the result comes from the run that found the best point.
+
+- `restart_from="best"` (default, `restart_sigma_factor=1`) restarts at the best point, which
+  resets the accumulated weights; it helps on curved valleys such as Rosenbrock.
+- `restart_from="perturbed"` with `restart_sigma_factor=2` starts each new run at the best point
+  plus noise of growing scale (capped by `restart_sigma_max`), to leave the current basin. It is
+  the clearest gain on multimodal functions (Ackley 10D: 6.5 to 0.025 in the benchmarks).
 
 ### Shrinking the curiosity (`sigma` schedules)
 
@@ -171,12 +227,13 @@ res.optimizer.eta                          # complex barycenter; res.x == abs(et
 res.optimizer.n_rejected                   # points rejected because weights cancelled
 ```
 
-It reduces the typical averaging bias in low dimension, but the complex recursion is numerically
-sensitive and has a heavy tail: on a 2-D parabola over 40 seeds, `nu = 1 + 5j` brings the median
-error from 0.12 (real `nu = 1`) to 0.02, yet about 1 run in 5 ends far from the minimizer; with
-`nu = 1 + 2j` it is 1 run in 40. Prefer a moderate imaginary part, check `res.x_best`, or run
-several seeds and compare. Large noise can make it unreliable (the paper warns about this), and it
-has no gradient estimate.
+It reduces the typical averaging bias in low dimension. The complex weights can nearly cancel:
+then `eta = sum w x / sum w` blows up and throws the estimate far away. The `cancel_tol` guard
+(default 0.5) rejects a test point when adding its weight would leave less than half of the summed
+magnitudes. On a 2-D parabola over 40 seeds, it brought the runs that end far from the minimizer
+from 8 to 0 with `nu = 1 + 5j` (and from 13 to 1 with `1 + 10j`) while improving the median error,
+and it rejects only a handful of points. The variant remains weak in high dimension, large noise
+can make it unreliable (the paper warns about this), and it has no gradient estimate.
 
 ### Adaptive covariance (experimental)
 

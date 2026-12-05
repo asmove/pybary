@@ -510,3 +510,160 @@ def test_overview_experiments_run_and_match_definitions():
     assert ov.perturbed_quadratic((0.0, 0.0)) == pytest.approx(2 / 24)
     for exp in ov.EXPERIMENTS:
         assert exp.f(ov.run(exp, seed=0).xhat) < exp.f(exp.x0)
+
+
+# ------------------------------------------------------------------ #108 ESS
+def test_ess_matches_batch_formula_and_limits():
+    opt = Barycenter([0.0], nu=1.0)
+    opt.tell([[0.0]] * 10, [0.0] * 10)
+    assert opt.ess == pytest.approx(10)
+    dominated = Barycenter([0.0], nu=1.0)
+    dominated.tell([[0.0], [1.0], [2.0]], [0.0, 100.0, 100.0])
+    assert dominated.ess == pytest.approx(1.0, abs=1e-12)
+
+    rng = np.random.default_rng(0)
+    xs = rng.normal(size=(30, 2))
+    fs = np.array([quad(x) for x in xs])
+    lam = 0.9
+    opt = Barycenter(xs[0], nu=0.7, lambda_=lam)
+    opt.tell(xs, fs)
+    w = np.exp(-0.7 * fs) * lam ** np.arange(29, -1, -1)
+    assert opt.ess == pytest.approx(w.sum() ** 2 / (w**2).sum())
+
+
+def test_ess_merge_and_min_ess_stopping():
+    rng = np.random.default_rng(1)
+    pa, pb = rng.normal(size=(20, 2)), rng.normal(size=(25, 2))
+    a, b, u = (Barycenter(p[0], nu=0.5) for p in (pa, pb, pa))
+    a.tell(pa, [quad(x) for x in pa])
+    b.tell(pb, [quad(x) for x in pb])
+    u.tell(np.vstack([pa, pb]), [quad(x) for x in np.vstack([pa, pb])])
+    assert a.merge(b).ess == pytest.approx(u.ess)
+    res = minimize(quad, [0, 0], iterations=5000, nu=50.0, min_ess=1.5, window=20, rng=0)
+    assert res.reason == "min_ess" and res.optimizer.ess < 1.5
+
+
+# ------------------------------------------------------------------ #109 normalize
+@pytest.mark.parametrize("a, b", [(100.0, 0.0), (0.01, 5.0), (3.0, -1e6)])
+def test_normalize_is_affine_invariant(a, b):
+    def scaled(x):
+        return a * quad(x) + b
+
+    ref = minimize(quad, [0, 0], iterations=300, nu=30.0, normalize=True, rng=0)
+    out = minimize(scaled, [0, 0], iterations=300, nu=30.0, normalize=True, rng=0)
+    assert_allclose(out.x, ref.x, rtol=1e-6, atol=1e-9)
+    unnormalized = minimize(scaled, [0, 0], iterations=300, nu=30.0, rng=0)
+    assert not np.allclose(unnormalized.x, ref.x)
+
+
+def test_normalize_scale_is_frozen_after_warm_up():
+    opt = Barycenter([0.0, 0.0], normalize=True, norm_window=10, rng=0)
+    for _ in range(10):
+        xs = opt.ask(1)
+        opt.tell(xs, [quad(xs[0])])
+    scale = opt.objective_scale
+    for _ in range(20):
+        xs = opt.ask(1)
+        opt.tell(xs, [1e6 * quad(xs[0])])
+    assert opt.objective_scale == scale
+    with pytest.raises(ValueError, match="norm_window"):
+        Barycenter([0.0], normalize=True, norm_window=1)
+
+
+def test_normalized_merge_re_anchors_weights():
+    a = Barycenter([0.0], nu=1.0, normalize=True)
+    b = Barycenter([5.0], nu=1.0, normalize=True)
+    a.tell([[0.0], [1.0]], [10.0, 12.0])  # anchor 10, scale 1
+    b.tell([[5.0], [6.0]], [0.0, 2.0])  # anchor 0, scale 1: much better values
+    merged = a.merge(b)
+    # on a common anchor the better search dominates
+    assert merged.xhat[0] > 4.9
+
+
+# ------------------------------------------------------------------ #110 adapt_sigma
+def test_adapt_sigma_reaches_high_precision():
+    fixed = minimize(quad, [0, 0], max_evals=4000, iterations=4000, nu=1.0, rng=0)
+    auto = minimize(quad, [0, 0], max_evals=4000, iterations=4000, nu=1.0, adapt_sigma=True, rng=0)
+    assert quad(auto.x) < 0.1 * quad(fixed.x)
+    opt = auto.optimizer
+    # the rule keeps sigma where about success_target of the test points beat fbar
+    assert abs(opt.n_success / opt.n_evals - opt.success_target) < 0.05
+
+
+def test_adapt_sigma_grows_on_a_slope_and_validates():
+    opt = Barycenter([0.0, 0.0], nu=1.0, sigma=0.01, adapt_sigma=True, rng=0)
+    for _ in range(200):
+        xs = opt.ask(1)
+        opt.tell(xs, [float(xs[0] @ [1.0, 1.0])])  # linear: improving direction always exists
+    assert opt.sigma_factor > 1
+    with pytest.raises(ValueError, match="adapt_sigma"):
+        Barycenter([1.0], nu=1 + 1j, adapt_sigma=True)
+    with pytest.raises(ValueError, match="adapt_sigma"):
+        Barycenter([1.0], adapt_sigma=True, sigma=lambda n: 0.1)
+    with pytest.raises(ValueError, match="success_target"):
+        Barycenter([1.0], adapt_sigma=True, success_target=1.0)
+
+
+# ------------------------------------------------------------------ #111 restarts
+def test_restarts_record_runs_and_respect_budget():
+    res = minimize(quad, [0, 0], max_evals=3000, iterations=3000, patience=100, restarts=5, rng=0)
+    assert 1 < len(res.runs) <= 6
+    assert sum(r.n_evals for r in res.runs) == res.n_evals <= 3000
+    assert res.f_best == min(r.f_best for r in res.runs)
+    assert all(r.reason == "patience" for r in res.runs[:-1])
+    no_restart = minimize(quad, [0, 0], max_evals=3000, iterations=3000, patience=100, rng=0)
+    assert len(no_restart.runs) == 1
+
+
+def test_perturbed_restarts_escape_local_minima():
+    def wells(x):  # local minimum at 0 (value 0.5), global at 3 (value 0)
+        x = float(np.asarray(x).ravel()[0])
+        return min(0.5 + x**2, (x - 3.0) ** 2)
+
+    kw = dict(max_evals=6000, iterations=6000, nu=30.0, sigma=0.1, adapt_sigma=True, normalize=True)
+    single = [minimize(wells, [0.0], rng=s, **kw).f_best for s in range(5)]
+    restarted = [
+        minimize(
+            wells,
+            [0.0],
+            rng=s,
+            restarts=30,
+            patience=100,
+            restart_from="perturbed",
+            restart_sigma_factor=2.0,
+            restart_sigma_max=32.0,
+            **kw,
+        ).f_best
+        for s in range(5)
+    ]
+    assert np.median(restarted) < 0.1 < np.median(single)
+    with pytest.raises(ValueError):
+        minimize(quad, [0, 0], restarts=-1)
+    with pytest.raises(ValueError):
+        minimize(quad, [0, 0], restarts=1, restart_from="random")
+
+
+def test_restart_default_patience_and_callable_sigma():
+    res = minimize(
+        quad,
+        [0, 0],
+        max_evals=1500,
+        iterations=1500,
+        restarts=2,
+        sigma=schedules.geometric(0.5, 0.999),
+        rng=0,
+    )
+    assert res.runs[0].reason in ("patience", "max_evals")
+    assert len(res.runs) >= 1
+
+
+# ------------------------------------------------------------------ #106 complex stability
+def test_complex_nu_has_no_heavy_tail_with_cancellation_guard():
+    errs = np.array(
+        [
+            np.linalg.norm(minimize(parabola, [0.5, 0.5], iterations=2000, nu=1 + 5j, rng=s).x - 2)
+            for s in range(20)
+        ]
+    )
+    assert np.sum(errs > 0.5) <= 1
+    assert np.median(errs) < 0.05
