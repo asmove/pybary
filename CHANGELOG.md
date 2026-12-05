@@ -23,6 +23,10 @@
 - `adapt_phase=True`: complex `nu` with `Im(nu)` read as a target and the imaginary part set to
   `Im(nu) / sd_w(f)` (weighted spread of the objective), which removes the high-dimensional
   collapse (#118).
+- Convergence theory for real `nu` (`docs/convergence.md`): exact drift for any measurable `f`
+  (ascent on `exp(-nu f) * Gaussian`), self-normalized steps, logarithmic travel budget, a.s.
+  convergence of the smoothed gradient, the limit as a mode of the blurred Boltzmann density,
+  and a closed-form bias law (#123).
 - Critical review of the article's claims on complex `nu` (`docs/complex_nu.md`): 13 statements
   tested, with verdicts and evidence; new experiments on Theorem 3's sampling model, evaluation
   locations, the Im/Re rule across scales, partial evaluation, parallel merges and asymmetry.
