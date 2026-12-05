@@ -109,6 +109,17 @@ class Barycenter:
         a success rate ``success_target``. ``sigma`` is the initial value. Real ``nu`` only.
     success_target : float
         Target success rate of ``adapt_sigma`` (1/5 rule by default).
+    complex_estimator : {"modulus", "real"}
+        Complex ``nu`` only (#119). ``"modulus"`` (the paper's ``xhat = |eta|``) keeps test
+        points nonnegative. ``"real"`` uses ``xhat = Re(eta)``, which is translation-equivariant
+        and works on any domain without shifting the variables.
+    adapt_phase : bool
+        Complex ``nu`` only (#118). Reinterpret ``Im(nu)`` as a dimensionless target phase
+        spread ``c`` and use ``q = c / sd_w(f)`` at each evaluation, where ``sd_w(f)`` is the
+        standard deviation of the objective values weighted by ``|w|`` (the spread among the
+        points that carry weight, so outliers do not shrink ``q``). This keeps the phase
+        coherence of the weights from collapsing in high dimension (see the complex-nu analysis
+        page); ``c`` around 1 is a good start.
     """
 
     def __init__(
@@ -129,6 +140,8 @@ class Barycenter:
         norm_window: int = 50,
         adapt_sigma: bool = False,
         success_target: float = 0.2,
+        complex_estimator: str = "modulus",
+        adapt_phase: bool = False,
     ):
         self.nu = nu
         probe_nu = complex(nu(0)) if callable(nu) else complex(nu)
@@ -145,6 +158,11 @@ class Barycenter:
             raise ValueError("success_target must be in (0, 1).")
         if norm_window < 2:
             raise ValueError("norm_window must be >= 2.")
+        if complex_estimator not in ("modulus", "real"):
+            raise ValueError("complex_estimator must be 'modulus' or 'real'.")
+        if adapt_phase and not self.is_complex:
+            raise ValueError("adapt_phase needs a complex nu (its imaginary part is the target).")
+        self.complex_estimator = complex_estimator
 
         self.sigma_spec = sigma
         self.sigma = self._sigma_value(sigma(0) if callable(sigma) else sigma)
@@ -153,7 +171,8 @@ class Barycenter:
         self._log_lambda = _log_lambda(lambda_)
         self.rng = np.random.default_rng(rng)
         project = make_projection(project)
-        self.project = _nonnegative(project) if self.is_complex else project
+        needs_sign = self.is_complex and complex_estimator == "modulus"
+        self.project = _nonnegative(project) if needs_sign else project
 
         self.x0 = self.project(np.asarray(x0, dtype=float).ravel())
         self.dim = self.x0.size
@@ -189,6 +208,11 @@ class Barycenter:
         self._f_mean = 0.0
         self._f_var = 0.0
         self._f_anchor = np.nan
+
+        # adaptive phase (#118): |w|-weighted mean/variance of the objective values
+        self.adapt_phase = bool(adapt_phase)
+        self._phase_mean = np.nan
+        self._phase_var = 0.0
 
         # automatic sigma (#110)
         self.adapt_sigma = bool(adapt_sigma)
@@ -251,6 +275,27 @@ class Barycenter:
         delta = f - self._f_mean
         self._f_mean += a * delta
         self._f_var = (1 - a) * (self._f_var + a * delta * delta)
+
+    @property
+    def phase_scale(self) -> float:
+        """``|w|``-weighted standard deviation of the objective values (``adapt_phase``)."""
+        return float(np.sqrt(self._phase_var))
+
+    def _record_phase(self, f: float, log_abs_w: float) -> None:
+        """West's weighted variance with the fraction ``|w| / sum |w|`` (after the update)."""
+        if np.isnan(self._phase_mean):
+            self._phase_mean = f
+            return
+        r = float(np.exp(log_abs_w - self._log_s1))
+        delta = f - self._phase_mean
+        self._phase_mean += r * delta
+        self._phase_var = (1 - r) * (self._phase_var + r * delta * delta)
+
+    def _phase_adapted(self, nu: complex, target: float) -> complex:
+        """Replace ``Im(nu)`` by ``target / sd(f)`` (zero until the spread is known)."""
+        spread = self.phase_scale
+        q = target / spread if spread > 0 else 0.0
+        return complex(nu.real, q)
 
     def _record_ess(self, log_abs_w: float) -> None:
         self._log_s1 = np.logaddexp(self._log_lambda + self._log_s1, log_abs_w)
@@ -329,14 +374,20 @@ class Barycenter:
             if self.normalize:
                 self._record_f(f)
                 scale = self.objective_scale
+                target = nu.imag if isinstance(nu, complex) else 0.0
                 nu = nu / scale
                 value = f - self._f_anchor
             else:
+                target = nu.imag if isinstance(nu, complex) else 0.0
                 value = f
+            if self.adapt_phase and isinstance(nu, complex):
+                nu = self._phase_adapted(nu, target)
             if self.adapt_sigma:
                 self._adapt_sigma(f)
             if isinstance(nu, complex):
-                self._update_complex(x, -nu * value)
+                accepted = self._update_complex(x, -nu * value)
+                if accepted and self.adapt_phase:
+                    self._record_phase(f, (-nu * value).real)
             else:
                 self._update_real(x, -nu * value, nu, f)
         self.step = self.xhat - before
@@ -369,7 +420,7 @@ class Barycenter:
         self._grad_nu.append(nu)
         self._grad_s2.append(self._ask_sigma2 if self._ask_cov is None else None)
 
-    def _update_complex(self, x: np.ndarray, log_w: complex) -> None:
+    def _update_complex(self, x: np.ndarray, log_w: complex) -> bool:
         old = self._scale + self._log_lambda if self._mt != 0 else -np.inf
         new_scale = max(old, log_w.real)
         a = self._mt * np.exp(old - new_scale) if self._mt != 0 else 0j
@@ -377,13 +428,14 @@ class Barycenter:
         mt = a + b
         if abs(mt) <= self.cancel_tol * (abs(a) + abs(b)):
             self.n_rejected += 1
-            return
+            return False
         self._record_ess(log_w.real)
         self.eta = (a * self.eta + b * x) / mt
         self._scale = new_scale + np.log(abs(mt))
         self._mt = mt / abs(mt)
         self.log_m = self._scale
-        self.xhat = np.abs(self.eta)
+        self.xhat = self._complex_estimate(self.eta)
+        return True
 
     # ----------------------------------------------------------------- extras
     def gradient_estimate(self) -> np.ndarray | None:
@@ -424,6 +476,8 @@ class Barycenter:
             raise ValueError("Cannot merge barycenters of different dimensions.")
         if other.is_complex != self.is_complex:
             raise ValueError("Cannot merge real-nu and complex-nu barycenters.")
+        if self.is_complex and other.complex_estimator != self.complex_estimator:
+            raise ValueError("Cannot merge barycenters with different complex estimators.")
         out = copy.deepcopy(self)
         shift_self, shift_other = self._merge_shifts(other)
         if self.is_complex:
@@ -452,6 +506,12 @@ class Barycenter:
         out.step = np.zeros(self.dim)
         out._x0_pending = False
         return out
+
+    def _complex_estimate(self, eta: np.ndarray) -> np.ndarray:
+        """``|eta|`` (paper) or ``Re(eta)`` according to ``complex_estimator`` (#119)."""
+        if self.complex_estimator == "real":
+            return eta.real.copy()
+        return np.abs(eta)
 
     def _merge_shifts(self, other: Barycenter) -> tuple[float, float]:
         """Log-weight offsets that put two normalized searches on a common reference.
@@ -485,7 +545,7 @@ class Barycenter:
         out._scale = scale + np.log(abs(mt))
         out._mt = mt / abs(mt)
         out.log_m = out._scale
-        out.xhat = np.abs(out.eta)
+        out.xhat = self._complex_estimate(out.eta)
 
     @staticmethod
     def merge_all(parts: Iterable[Barycenter]) -> Barycenter:

@@ -170,22 +170,19 @@ def bary_adaptive(rec, x0, budget, seed):
 
 
 def bary_complex(rec, x0, budget, seed):
-    # complex variant requires x >= 0: search on the shifted variable y = x + SHIFT
-    shift = 5.0
-
-    def shifted(y):
-        return rec(np.asarray(y) - shift)
-
+    # Re(eta) needs no x >= 0 (#119); adapt_phase keeps Im(nu) * sd_w(f) = 1 (#118)
     res = minimize(
-        shifted,
-        np.asarray(x0) + shift,
+        rec,
+        x0,
         max_evals=budget,
         iterations=budget,
-        nu=1.0 + 2.0j,
+        nu=1.0 + 1.0j,
+        adapt_phase=True,
+        complex_estimator="real",
         sigma=0.5,
         rng=seed,
     )
-    return res.x - shift
+    return res.x
 
 
 def nelder_mead(rec, x0, budget, seed):
@@ -251,7 +248,28 @@ class Row:
     seconds: float
 
 
-def run(dims, seeds, budget_per_dim, out_dir: Path) -> list[Row]:
+def load_rows(path: Path) -> list[Row]:
+    with open(path, newline="") as fh:
+        return [
+            Row(
+                r["function"],
+                r["noisy"] == "True",
+                int(r["dim"]),
+                r["method"],
+                int(r["seed"]),
+                float(r["final"]),
+                float(r["best"]),
+                float(r["best_25"]),
+                float(r["best_50"]),
+                float(r["seconds"]),
+            )
+            for r in csv.DictReader(fh)
+        ]
+
+
+def run(dims, seeds, budget_per_dim, out_dir: Path, methods: list[str] | None = None) -> list[Row]:
+    """Run the suite; with ``methods``, rerun only those and merge into the existing CSV."""
+    selected = {m: METHODS[m] for m in (methods or METHODS)}
     rows = []
     for fname, f in FUNCTIONS.items():
         for noisy in (False, True):
@@ -259,7 +277,7 @@ def run(dims, seeds, budget_per_dim, out_dir: Path) -> list[Row]:
                 budget = budget_per_dim * dim
                 for seed in range(seeds):
                     x0 = np.random.default_rng(seed).uniform(-3, 3, size=dim)
-                    for mname, method in METHODS.items():
+                    for mname, method in selected.items():
                         noise_rng = np.random.default_rng(1_000 + seed)
                         rec = Recorder(f, budget, NOISE if noisy else 0.0, noise_rng)
                         t0 = time.perf_counter()
@@ -282,6 +300,11 @@ def run(dims, seeds, budget_per_dim, out_dir: Path) -> list[Row]:
                         )
                 print(f"done: {fname:<10} noisy={noisy!s:<5} dim={dim}", flush=True)
     out_dir.mkdir(parents=True, exist_ok=True)
+    if methods and (out_dir / "results.csv").exists():
+        kept = [r for r in load_rows(out_dir / "results.csv") if r.method not in selected]
+        rows = kept + rows
+        order = list(METHODS)
+        rows.sort(key=lambda r: (r.function, r.noisy, r.dim, r.seed, order.index(r.method)))
     with open(out_dir / "results.csv", "w", newline="") as fh:
         writer = csv.writer(fh)
         writer.writerow(Row.__dataclass_fields__.keys())
@@ -303,8 +326,8 @@ def summarize(rows: list[Row], budget_per_dim: int, seeds: int, out_dir: Path) -
         "momentum = `zeta=0.6`; sigma-decay = geometric `sigma` from 0.5 to 0.05 over the budget; "
         "auto-sigma = `adapt_sigma=True`; norm+auto = `normalize=True, nu=30, adapt_sigma=True`; "
         "+restarts = perturbed restarts (`restart_sigma_factor=2`, default patience 30*dim); "
-        "adaptive-cov = `adapt_covariance=True`; complex-nu = `nu=1+2j` on the shifted "
-        "variable `x + 5` (the variant needs nonnegative coordinates). "
+        "complex-nu = `nu=1+1j, adapt_phase=True, complex_estimator='real'`; "
+        "adaptive-cov = `adapt_covariance=True`. "
         "Settings are the same for every function (no per-problem tuning).",
         "",
     ]
@@ -388,13 +411,19 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--out", default=str(Path(__file__).parent / "results"))
+    ap.add_argument(
+        "--methods",
+        nargs="+",
+        choices=list(METHODS),
+        help="rerun only these methods and merge them into the existing results.csv",
+    )
     a = ap.parse_args()
     if a.quick:
         dims, seeds, budget = [2], 2, 100
     else:
         dims, seeds, budget = [2, 10, 30], 5, 500
     out = Path(a.out)
-    rows = run(dims, seeds, budget, out)
+    rows = run(dims, seeds, budget, out, a.methods)
     print(summarize(rows, budget, seeds, out))
     plot(rows, out, dims[min(1, len(dims) - 1)])
 

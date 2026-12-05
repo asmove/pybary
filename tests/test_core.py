@@ -667,3 +667,69 @@ def test_complex_nu_has_no_heavy_tail_with_cancellation_guard():
     )
     assert np.sum(errs > 0.5) <= 1
     assert np.median(errs) < 0.05
+
+
+# ------------------------------------------------------------------ #119 Re(eta) estimator
+def test_real_estimator_is_translation_equivariant_and_unconstrained():
+    t = np.array([-7.0, 3.0])
+
+    def shifted(x):
+        return parabola(np.asarray(x) - t)
+
+    kw = dict(iterations=500, nu=1 + 2j, complex_estimator="real")
+    a = minimize(parabola, [0.5, 0.5], rng=0, **kw)
+    b = minimize(shifted, np.array([0.5, 0.5]) + t, rng=0, **kw)
+    assert_allclose(b.x, a.x + t, atol=1e-9)
+    assert np.any(b.x < 0)  # no nonnegativity projection with Re(eta)
+    assert_allclose(a.x, a.optimizer.eta.real)
+    modulus = Barycenter([-1.0], nu=1 + 2j)
+    assert modulus.x0[0] == 0.0  # the paper's |eta| keeps points nonnegative
+
+
+def test_real_estimator_merge_and_validation():
+    rng = np.random.default_rng(2)
+    pa, pb = rng.normal(size=(20, 2)) - 3, rng.normal(size=(20, 2)) - 3
+    kw = dict(nu=0.5 + 1j, complex_estimator="real", cancel_tol=1e-12)
+    a, b, u = Barycenter(pa[0], **kw), Barycenter(pb[0], **kw), Barycenter(pa[0], **kw)
+    a.tell(pa, [parabola(x) for x in pa])
+    b.tell(pb, [parabola(x) for x in pb])
+    both = np.vstack([pa, pb])
+    u.tell(both, [parabola(x) for x in both])
+    assert_allclose(a.merge(b).xhat, u.eta.real)
+    with pytest.raises(ValueError, match="estimators"):
+        a.merge(Barycenter(pa[0], nu=0.5 + 1j))
+    with pytest.raises(ValueError, match="complex_estimator"):
+        Barycenter([0.0], nu=1 + 1j, complex_estimator="phase")
+
+
+# ------------------------------------------------------------------ #118 adaptive phase
+def test_adaptive_phase_avoids_high_dimensional_collapse():
+    d = 30
+    c = 2.0 * np.ones(d)
+
+    def sphere(x):
+        return float(np.sum((np.asarray(x) - c) ** 2))
+
+    def final(**kw):
+        values = []
+        for s in range(3):
+            x0 = np.random.default_rng(s).uniform(0.5, 3.5, d)
+            values.append(sphere(minimize(sphere, x0, iterations=500 * d, rng=s, **kw).x))
+        return np.median(values)
+
+    fixed = final(nu=1 + 2j)
+    adaptive = final(nu=1 + 1j, adapt_phase=True)
+    real = final(nu=1.0)
+    assert fixed > 1  # coherence collapses with a fixed imaginary part
+    assert adaptive < 0.1 and adaptive <= 1.2 * real
+
+
+def test_adaptive_phase_uses_weighted_spread():
+    opt = Barycenter([0.0], nu=1 + 1j, adapt_phase=True, complex_estimator="real")
+    assert opt.phase_scale == 0
+    assert opt._phase_adapted(1 + 1j, 1.0) == complex(1, 0)  # no spread yet: no phase
+    opt.tell([[0.0], [1.0], [2.0]], [0.0, 1.0, 4.0])
+    assert opt.phase_scale > 0
+    assert opt._phase_adapted(1 + 1j, 3.0).imag == pytest.approx(3.0 / opt.phase_scale)
+    with pytest.raises(ValueError, match="adapt_phase"):
+        Barycenter([0.0], nu=1.0, adapt_phase=True)
