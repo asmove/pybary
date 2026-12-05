@@ -1,48 +1,51 @@
-[tool.poetry]
+[project]
 name = "pybary"
 version = "0.3.0"
 description = "Barycenter method in python"
-authors = ["Bruno Peixoto <brunolnetto@gmail.com>"]
-license = "MIT license"
+authors = [{ name = "Bruno Peixoto", email = "brunolnetto@gmail.com" }]
+license = "MIT"
+license-files = ["LICENSE"]
 readme = "README.md"
-packages = [{include = "pybary"}]
-homepage = "https://pypi.org/project/pybary/"
-repository = "https://github.com/asmove/pybary"
+requires-python = ">=3.10"
 keywords = ["optimization", "discrete"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Education",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: MIT License",
     "Natural Language :: English",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
-    "Topic :: Scientific/Engineering"]
+    "Topic :: Scientific/Engineering",
+]
+dependencies = ["numpy>=1.22"]
 
-[tool.poetry.dependencies]
-python = ">=3.10"
-numpy = ">=1.22"
+[project.urls]
+Homepage = "https://pypi.org/project/pybary/"
+Repository = "https://github.com/asmove/pybary"
 
-[tool.poetry.group.dev.dependencies]
-pytest = ">=7.4"
-pytest-cov = ">=4.1"
-coverage = {version = ">=7.0", extras = ["toml"]}
-flake8 = ">=6.0"
-black = ">=23.0"
-isort = ">=5.12"
-pre-commit = ">=3.0"
-tox = ">=4.0"
+[dependency-groups]
+dev = [
+    "pytest>=7.4",
+    "pytest-cov>=4.1",
+    "coverage[toml]>=7.0",
+    "flake8>=6.0",
+    "black>=23.0",
+    "isort>=5.12",
+    "pre-commit>=3.0",
+    "tox>=4.0",
+    "tox-uv>=1.0",
+]
+benchmarks = ["scipy>=1.10", "cma>=3.3", "matplotlib>=3.7"]
 
-[tool.poetry.group.benchmarks]
-optional = true
+[tool.uv]
+default-groups = ["dev"]
 
-[tool.poetry.group.benchmarks.dependencies]
-scipy = ">=1.10"
-cma = ">=3.3"
-matplotlib = ">=3.7"
+[tool.uv.build-backend]
+module-name = "pybary"
+module-root = ""
 
 [tool.black]
 line-length = 100
@@ -66,5 +69,5 @@ line_length = 100
 skip_gitignore = true
 
 [build-system]
-requires = ["poetry-core"]
-build-backend = "poetry.core.masonry.api"
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"

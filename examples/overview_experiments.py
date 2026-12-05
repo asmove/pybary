@@ -19,8 +19,8 @@ Settings per experiment (tests, nu, xi, sigma schedule) are the overview's.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 
 import numpy as np
 

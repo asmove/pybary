@@ -20,7 +20,7 @@ for line in sys.stdin:
 BROWSER := "python -c \"$$BROWSER_PYSCRIPT\""
 COVERAGE_IGNORE_PATHS := "pybary/examples"
 PACKAGE_NAME := "pybary"
-PACKAGE_VERSION := `poetry version -s`
+PACKAGE_VERSION := `uv version --short`
 
 help:
     @echo "Available commands:"
@@ -66,8 +66,7 @@ coverage:
 
 install:
     just clean
-    poetry shell
-    poetry install
+    uv sync
 
 echo-version:
     @echo "$PACKAGE_VERSION"
@@ -79,14 +78,15 @@ check-bump:
     fi
 bump:
     just check-bump v=$v
-    poetry version $v
-    git add pyproject.toml
-    git commit -m "release/ tag v$(poetry version -s)"
-    git tag "v$(poetry version -s)"
+    uv version --bump $v
+    git add pyproject.toml uv.lock
+    git commit -m "release/ tag v$(uv version --short)"
+    git tag "v$(uv version --short)"
     git push
     git push --tags
-    poetry version
+    uv version
 
 publish:
     just clean
-    poetry publish --build
+    uv build
+    uv publish

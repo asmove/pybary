@@ -211,15 +211,18 @@ noise). Results and observations are in
 overall, while the barycenter estimate stands out under measurement noise.
 
 ```bash
-poetry install --with benchmarks
-python benchmarks/run.py
+uv sync --group benchmarks
+uv run python benchmarks/run.py
 ```
 
 Development
 -----------
 
+The project uses [uv](https://docs.astral.sh/uv/):
+
 ```bash
-poetry install
-poetry run pytest
-pre-commit run --all-files
+uv sync                          # creates .venv with the package and the dev group
+uv run pytest
+uv run pre-commit run --all-files
+uv build && uv publish           # release
 ```

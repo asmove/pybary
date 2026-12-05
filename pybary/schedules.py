@@ -15,7 +15,7 @@ objective values is not stored to reweight past points).
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 Schedule = Callable[[int], float]
 

@@ -7,12 +7,13 @@ lose this guarantee.
 
 from __future__ import annotations
 
-from typing import Callable, Optional, Tuple, Union
+from collections.abc import Callable
+from typing import Optional, Union
 
 import numpy as np
 
 Projection = Callable[[np.ndarray], np.ndarray]
-ProjectionLike = Optional[Union[Projection, Tuple[object, object]]]
+ProjectionLike = Optional[Union[Projection, tuple[object, object]]]
 
 
 def identity(x: np.ndarray) -> np.ndarray:
