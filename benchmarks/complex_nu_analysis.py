@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from pybary import Barycenter
+from pybary import Barycenter, PartialOracle, minimize
 
 ROOT = Path(__file__).resolve().parents[1]
 FIG_DIR = ROOT / "docs" / "images"
@@ -302,6 +302,213 @@ def guard_effect(seeds: int) -> dict:
     return out
 
 
+# --------------------------------------------------------------------------- H
+def theorem3_sampling_model() -> dict:
+    """Discount vs gradient under the paper's uniform box and under Gaussian curiosity."""
+    r, q, delta, sigma = 1.0, 2.0, 0.5, 0.5
+    slopes = [0.0, 0.5, 1.0, 2.0, 4.0, 8.0]
+    out: dict = {
+        "slopes": slopes,
+        "uniform": [],
+        "gaussian": [],
+        "floor": 1 / np.sqrt(1 + (q / r) ** 2),
+    }
+    print("\nH. Discount vs |grad f| (per dimension, r=1, q=2): paper's uniform box vs Gaussian")
+    header = f"{'|grad f|':>9} {'uniform box':>12} {'Gaussian':>10}"
+    print(f"{header}   floor 1/sqrt(1+(q/r)^2) = {out['floor']:.4f}")
+    for g in slopes:
+        if g == 0:
+            uniform = 1.0
+        else:  # |sinh(nu g delta)/(nu g delta)| / (sinh(r g delta)/(r g delta)), exact
+            a = (r + 1j * q) * g * delta
+            uniform = abs(np.sinh(a) / a) / (np.sinh(r * g * delta) / (r * g * delta))
+        gaussian = float(np.exp(-(q**2) * sigma**2 * g**2 / 2))
+        out["uniform"].append(float(uniform))
+        out["gaussian"].append(gaussian)
+        print(f"{g:>9} {uniform:>12.4f} {gaussian:>10.2e}")
+    plt = _plt()
+    if plt:
+        fig, ax = plt.subplots(figsize=(5, 3.2))
+        ax.semilogy(slopes, out["uniform"], "o-", label="uniform box (paper, Theorem 3)")
+        ax.semilogy(slopes, out["gaussian"], "s-", label="Gaussian curiosity (pybary)")
+        ax.axhline(out["floor"], color="gray", ls="--", lw=1, label=r"floor $(1+q^2/r^2)^{-1/2}$")
+        ax.set_ylim(1e-6, 2)
+        ax.set_xlabel(r"$|\nabla f|$")
+        ax.set_ylabel("relative expected weight")
+        ax.legend(fontsize=8)
+        fig.tight_layout()
+        fig.savefig(FIG_DIR / "complex_nu_theorem3.png", dpi=120)
+    return out
+
+
+# --------------------------------------------------------------------------- I
+def ratio_rule_scale(seeds: int) -> dict:
+    """The paper's guidance is the ratio Im/Re; the same ratio on a * f behaves differently."""
+    d, c = 5, 2.0 * np.ones(5)
+
+    def f(x):
+        return float(np.sum((np.asarray(x) - c) ** 2))
+
+    out: dict = {"a": [0.1, 1.0, 10.0, 100.0]}
+    variants = {
+        "real nu=1": dict(nu=1.0),
+        "nu=1+2j": dict(nu=1 + 2j),
+        "adapt_phase c=1": dict(nu=1 + 1j, adapt_phase=True),
+    }
+    print("\nI. Same ratio Im/Re = 2 on a*f (5-D sphere): median f(xhat) of the unscaled f")
+    print(f"{'a':>6} " + " ".join(f"{k:>16}" for k in variants))
+    for a in out["a"]:
+
+        def g(x, a=a):
+            return a * f(x)
+
+        row = []
+        for name, kw in variants.items():
+            vals = [
+                f(
+                    minimize(
+                        g,
+                        np.random.default_rng(s).uniform(0.5, 3.5, d),
+                        iterations=2500,
+                        rng=s,
+                        **kw,
+                    ).x
+                )
+                for s in range(seeds)
+            ]
+            out.setdefault(name, []).append(float(np.median(vals)))
+            row.append(np.median(vals))
+        print(f"{a:>6} " + " ".join(f"{v:>16.3g}" for v in row))
+    return out
+
+
+# --------------------------------------------------------------------------- J
+def evaluation_locations(seeds: int) -> dict:
+    """Abstract: the variant should 'avoid evaluations at high-gradient points'."""
+
+    def f(x):
+        return float(np.sum((np.asarray(x) - 2.0) ** 2))
+
+    out: dict = {}
+    print("\nJ. Mean |grad f| at the test points (2-D parabola from (0.5, 0.5), 2000 evaluations)")
+    for name, nu in (("real nu=1", 1.0), ("nu=1+2j", 1 + 2j)):
+        means = []
+        for s in range(seeds):
+            opt = Barycenter([0.5, 0.5], nu=nu, rng=s)
+            grads = []
+            for _ in range(2000):
+                xs = opt.ask(1)
+                opt.tell(xs, [f(xs[0])])
+                grads.append(2 * np.linalg.norm(xs[0] - 2.0))
+            means.append(np.mean(grads))
+        out[name] = float(np.mean(means))
+        print(f"  {name:<10} {out[name]:.3f}")
+    return out
+
+
+# --------------------------------------------------------------------------- K
+def partial_evaluation(seeds: int) -> dict:
+    """Sec. 6: the complex version 'seems particularly appropriate' for partial evaluation."""
+    out: dict = {}
+    print("\nK. Partial evaluation, f = sum of 3 terms, one term per query: median |xhat - argmin|")
+    variants = {
+        "real nu=0.5": dict(nu=0.5),
+        "nu=0.5+1j": dict(nu=0.5 + 1j),
+        "adapt_phase": dict(nu=0.5 + 1j, adapt_phase=True, complex_estimator="real"),
+    }
+    print(f"{'terms':>14} " + " ".join(f"{k:>12}" for k in variants))
+    for label, centers in (("homogeneous", [1.5, 2.0, 2.5]), ("heterogeneous", [0.0, 2.0, 4.0])):
+        cs = np.array(centers)
+
+        def term(x, j, cs=cs):
+            return float((x[0] - cs[j]) ** 2)
+
+        row = []
+        for name, kw in variants.items():
+            errs = [
+                abs(
+                    minimize(
+                        PartialOracle(term, 3, rng=s),
+                        [0.5],
+                        iterations=3000,
+                        lambda_=0.99,
+                        rng=s,
+                        **kw,
+                    ).x[0]
+                    - cs.mean()
+                )
+                for s in range(seeds)
+            ]
+            out.setdefault(label, {})[name] = float(np.median(errs))
+            row.append(np.median(errs))
+        print(f"{label:>14} " + " ".join(f"{v:>12.3f}" for v in row))
+    return out
+
+
+# --------------------------------------------------------------------------- L
+def parallel_merge(repeats: int) -> dict:
+    """Sec. 6: 'Parallelization is perhaps a compelling argument for the complex version'."""
+    d, c = 5, 2.0 * np.ones(5)
+
+    def f(x):
+        return float(np.sum((np.asarray(x) - c) ** 2))
+
+    out: dict = {}
+    print("\nL. Merging 8 independent runs (5-D sphere, 1000 evaluations each)")
+    print(f"{'':>16} {'single run':>11} {'merged':>9} {'gain':>6} {'merge errors':>13}")
+    for name, kw in (
+        ("real nu=1", dict(nu=1.0)),
+        ("nu=1+2j", dict(nu=1 + 2j)),
+        ("adapt_phase", dict(nu=1 + 1j, adapt_phase=True, complex_estimator="real")),
+    ):
+        merged, single, failures = [], [], 0
+        for rep in range(repeats):
+            parts = [
+                minimize(
+                    f,
+                    np.random.default_rng(100 * rep + s).uniform(0.5, 3.5, d),
+                    iterations=1000,
+                    rng=100 * rep + s,
+                    **kw,
+                ).optimizer
+                for s in range(8)
+            ]
+            single += [f(p.xhat) for p in parts]
+            try:
+                merged.append(f(Barycenter.merge_all(parts).xhat))
+            except ValueError:
+                failures += 1
+        ms, mm = float(np.median(single)), float(np.median(merged))
+        out[name] = {"single": ms, "merged": mm, "failures": failures}
+        print(f"{name:>16} {ms:>11.4f} {mm:>9.4f} {ms / mm:>6.1f} {failures:>10}/{repeats}")
+    return out
+
+
+# --------------------------------------------------------------------------- M
+def asymmetry_and_real_part(seeds: int) -> dict:
+    """Sec. 6: 'higher values of nu' make the asymmetry bias smaller; complex not analysed."""
+
+    def f(x):
+        u = float(x[0]) - 2.0
+        return 10 * u * u if u < 0 else 0.1 * u * u
+
+    out: dict = {}
+    print("\nM. Asymmetric valley: median |xhat - 2| for growing Re(nu), with and without Im(nu)")
+    for name, nu in (
+        ("nu=1", 1.0),
+        ("nu=10", 10.0),
+        ("nu=100", 100.0),
+        ("nu=1+2j", 1 + 2j),
+        ("nu=10+20j", 10 + 20j),
+    ):
+        errs = [
+            abs(minimize(f, [0.5], iterations=2000, nu=nu, rng=s).x[0] - 2) for s in range(seeds)
+        ]
+        out[name] = float(np.median(errs))
+        print(f"  {name:<10} {out[name]:.3f}")
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true")
@@ -316,6 +523,12 @@ def main():
         "E_estimator": estimator_and_offset(seeds),
         "F_noise": noise_sensitivity(seeds),
         "G_guard": guard_effect(seeds),
+        "H_theorem3_sampling": theorem3_sampling_model(),
+        "I_ratio_rule": ratio_rule_scale(max(3, seeds // 2)),
+        "J_evaluation_locations": evaluation_locations(max(3, seeds // 2)),
+        "K_partial_evaluation": partial_evaluation(max(3, seeds // 2)),
+        "L_parallel_merge": parallel_merge(max(3, seeds // 2)),
+        "M_asymmetry": asymmetry_and_real_part(max(3, seeds // 2)),
     }
     out = ROOT / "benchmarks" / "results" / "complex_nu.json"
     out.write_text(json.dumps(results, indent=1, default=float))

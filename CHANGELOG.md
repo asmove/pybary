@@ -23,6 +23,9 @@
 - `adapt_phase=True`: complex `nu` with `Im(nu)` read as a target and the imaginary part set to
   `Im(nu) / sd_w(f)` (weighted spread of the objective), which removes the high-dimensional
   collapse (#118).
+- Critical review of the article's claims on complex `nu` (`docs/complex_nu.md`): 13 statements
+  tested, with verdicts and evidence; new experiments on Theorem 3's sampling model, evaluation
+  locations, the Im/Re rule across scales, partial evaluation, parallel merges and asymmetry.
 - `benchmarks/run.py --methods ...` reruns selected methods and merges them into the results.
 - Analysis of the complex-`nu` variant (`docs/complex_nu.md`, `benchmarks/complex_nu_analysis.py`):
   closed-form discount and phase-coherence formulas for Gaussian curiosity, the dimension
