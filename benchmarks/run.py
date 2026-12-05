@@ -108,6 +108,53 @@ def bary_sigma_decay(rec, x0, budget, seed):
     return res.x
 
 
+def bary_auto_sigma(rec, x0, budget, seed):
+    res = minimize(
+        rec,
+        x0,
+        max_evals=budget,
+        iterations=budget,
+        nu=1.0,
+        sigma=0.5,
+        adapt_sigma=True,
+        rng=seed,
+    )
+    return res.x
+
+
+def bary_norm_auto(rec, x0, budget, seed):
+    res = minimize(
+        rec,
+        x0,
+        max_evals=budget,
+        iterations=budget,
+        nu=30.0,
+        sigma=0.5,
+        normalize=True,
+        adapt_sigma=True,
+        rng=seed,
+    )
+    return res.x
+
+
+def bary_norm_auto_restarts(rec, x0, budget, seed):
+    res = minimize(
+        rec,
+        x0,
+        max_evals=budget,
+        iterations=budget,
+        nu=30.0,
+        sigma=0.5,
+        normalize=True,
+        adapt_sigma=True,
+        restarts=50,
+        restart_from="perturbed",
+        restart_sigma_factor=2.0,
+        rng=seed,
+    )
+    return res.x
+
+
 def bary_adaptive(rec, x0, budget, seed):
     res = minimize(
         rec,
@@ -176,6 +223,9 @@ METHODS = {
     "bary+schedule": bary_schedule,
     "bary+momentum": bary_momentum,
     "bary+sigma-decay": bary_sigma_decay,
+    "bary+auto-sigma": bary_auto_sigma,
+    "bary+norm+auto": bary_norm_auto,
+    "bary+norm+auto+restarts": bary_norm_auto_restarts,
     "bary+adaptive-cov": bary_adaptive,
     "bary+complex-nu": bary_complex,
     "nelder-mead": nelder_mead,
@@ -251,6 +301,8 @@ def summarize(rows: list[Row], budget_per_dim: int, seeds: int, out_dir: Path) -
         "",
         "Barycenter settings: `nu=1`, `sigma=0.5`; schedule = geometric `nu` up to 100; "
         "momentum = `zeta=0.6`; sigma-decay = geometric `sigma` from 0.5 to 0.05 over the budget; "
+        "auto-sigma = `adapt_sigma=True`; norm+auto = `normalize=True, nu=30, adapt_sigma=True`; "
+        "+restarts = perturbed restarts (`restart_sigma_factor=2`, default patience 30*dim); "
         "adaptive-cov = `adapt_covariance=True`; complex-nu = `nu=1+2j` on the shifted "
         "variable `x + 5` (the variant needs nonnegative coordinates). "
         "Settings are the same for every function (no per-problem tuning).",

@@ -24,7 +24,7 @@ from __future__ import annotations
 import copy
 from collections import deque
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import reduce
 from typing import Union
 
@@ -90,8 +90,24 @@ class Barycenter:
     cov_scale, sigma_min : float
         Scale of the adapted covariance and isotropic floor (default ``sigma / 10``).
     cancel_tol : float
-        Complex ``nu`` only: a test point is rejected when its weight cancels the
-        cumulative weight to below ``cancel_tol`` of their magnitudes (``n_rejected``).
+        Complex ``nu`` only: a test point is rejected (counted in ``n_rejected``) when adding
+        its weight to the cumulative weight leaves less than ``cancel_tol`` of their summed
+        magnitudes. Near-cancellations make ``eta = sum w x / sum w`` blow up and throw the
+        estimate far away; the default 0.5 removed those failures in tests (#106).
+    normalize : bool
+        Scale-invariant weights (#109): use ``exp(-nu * (f - f0) / s)``, where ``f0`` is the
+        first objective value and ``s`` the standard deviation of the first ``norm_window``
+        values (then frozen, so all weights stay on one scale). The search is exactly
+        invariant to ``f -> a * f + b`` (``a > 0``) and ``nu`` becomes dimensionless; values
+        around 30 worked well across the benchmark functions.
+    norm_window : int
+        Number of initial evaluations used to estimate ``s``.
+    adapt_sigma : bool
+        Automatic curiosity scale (#110): a success rule multiplies ``sigma`` up when a test
+        point beats the barycenter's weighted mean value ``fbar`` and down otherwise, targeting
+        a success rate ``success_target``. ``sigma`` is the initial value. Real ``nu`` only.
+    success_target : float
+        Target success rate of ``adapt_sigma`` (1/5 rule by default).
     """
 
     def __init__(
@@ -107,7 +123,11 @@ class Barycenter:
         adapt_covariance: bool = False,
         cov_scale: float = 2.0,
         sigma_min: float | None = None,
-        cancel_tol: float = 1e-6,
+        cancel_tol: float = 0.5,
+        normalize: bool = False,
+        norm_window: int = 50,
+        adapt_sigma: bool = False,
+        success_target: float = 0.2,
     ):
         self.nu = nu
         probe_nu = complex(nu(0)) if callable(nu) else complex(nu)
@@ -116,6 +136,14 @@ class Barycenter:
             raise ValueError("nu must be positive (positive real part if complex).")
         if self.is_complex and adapt_covariance:
             raise ValueError("adapt_covariance is only available for real nu.")
+        if self.is_complex and adapt_sigma:
+            raise ValueError("adapt_sigma is only available for real nu.")
+        if adapt_sigma and callable(sigma):
+            raise ValueError("adapt_sigma needs an initial sigma value, not a schedule.")
+        if not 0 < success_target < 1:
+            raise ValueError("success_target must be in (0, 1).")
+        if norm_window < 2:
+            raise ValueError("norm_window must be >= 2.")
 
         self.sigma_spec = sigma
         self.sigma = self._sigma_value(sigma(0) if callable(sigma) else sigma)
@@ -149,6 +177,25 @@ class Barycenter:
         self.sigma_min = float(np.max(self.sigma)) / 10 if sigma_min is None else float(sigma_min)
         self.C = np.zeros((self.dim, self.dim))
 
+        # effective sample size (#108): log sum |w| and log sum |w|^2, with forgetting
+        self._log_s1 = -np.inf
+        self._log_s2 = -np.inf
+
+        # scale-invariant weights (#109): running mean/variance of f
+        self.normalize = bool(normalize)
+        self.norm_window = int(norm_window)
+        self._f_count = 0
+        self._f_mean = 0.0
+        self._f_var = 0.0
+        self._f_anchor = np.nan
+
+        # automatic sigma (#110)
+        self.adapt_sigma = bool(adapt_sigma)
+        self.success_target = float(success_target)
+        self.sigma_factor = 1.0
+        self.fbar = np.nan
+        self.n_success = 0
+
         self._x0_pending = True
         self._center = self.xhat.copy()
         self._mean = np.zeros(self.dim)
@@ -174,6 +221,40 @@ class Barycenter:
             raise ValueError("nu must be positive (positive real part if complex).")
         return nu
 
+    @property
+    def ess(self) -> float:
+        """Kish's effective sample size ``(sum w)^2 / sum w^2`` of the (forgotten) weights.
+
+        Equals the number of points for equal weights and 1 when a single point dominates
+        (#108). For complex ``nu`` the moduli ``|w|`` are used.
+        """
+        if self._log_s2 == -np.inf:
+            return 0.0
+        return float(np.exp(2 * self._log_s1 - self._log_s2))
+
+    @property
+    def objective_scale(self) -> float:
+        """Scale ``s`` of the objective used by ``normalize``.
+
+        Standard deviation of the first ``norm_window`` objective values, then frozen.
+        """
+        return float(np.sqrt(self._f_var)) if self._f_var > 0 else 1.0
+
+    def _record_f(self, f: float) -> None:
+        if np.isnan(self._f_anchor):
+            self._f_anchor = f
+        if self._f_count >= self.norm_window:
+            return  # scale frozen after warm-up: weights stay consistent over the run
+        self._f_count += 1
+        a = 1.0 / self._f_count
+        delta = f - self._f_mean
+        self._f_mean += a * delta
+        self._f_var = (1 - a) * (self._f_var + a * delta * delta)
+
+    def _record_ess(self, log_abs_w: float) -> None:
+        self._log_s1 = np.logaddexp(self._log_lambda + self._log_s1, log_abs_w)
+        self._log_s2 = np.logaddexp(2 * self._log_lambda + self._log_s2, 2 * log_abs_w)
+
     @staticmethod
     def _sigma_value(value) -> np.ndarray:
         sigma = np.asarray(value, dtype=float)
@@ -185,6 +266,8 @@ class Barycenter:
         """Curiosity standard deviation for the next ``ask`` (evaluates the schedule)."""
         if callable(self.sigma_spec):
             return self._sigma_value(self.sigma_spec(self.n_evals))
+        if self.adapt_sigma:
+            return self._sigma_value(self.sigma_spec) * self.sigma_factor
         return self.sigma
 
     def curiosity_covariance(self) -> np.ndarray | None:
@@ -242,16 +325,40 @@ class Barycenter:
                 self.f_best, self.x_best = f, x.copy()
             if np.isnan(f) or f == np.inf:
                 continue  # zero weight
-            if isinstance(nu, complex):
-                self._update_complex(x, -nu * f)
+            if self.normalize:
+                self._record_f(f)
+                scale = self.objective_scale
+                nu = nu / scale
+                value = f - self._f_anchor
             else:
-                self._update_real(x, -nu * f, nu)
+                value = f
+            if self.adapt_sigma:
+                self._adapt_sigma(f)
+            if isinstance(nu, complex):
+                self._update_complex(x, -nu * value)
+            else:
+                self._update_real(x, -nu * value, nu, f)
         self.step = self.xhat - before
         self.n_tells += 1
 
-    def _update_real(self, x: np.ndarray, log_w: float, nu: float) -> None:
+    def _adapt_sigma(self, f: float) -> None:
+        """1/5-style success rule against the weighted mean value ``fbar`` (#110)."""
+        if np.isnan(self.fbar):
+            return
+        success = f < self.fbar
+        self.n_success += int(success)
+        damping = 1.0 + self.dim / 2.0
+        p = self.success_target
+        self.sigma_factor *= float(np.exp((float(success) - p) / (damping * (1.0 - p))))
+
+    def _update_real(self, x: np.ndarray, log_w: float, nu: float, f: float = np.nan) -> None:
         self.log_m = np.logaddexp(self._log_lambda + self.log_m, log_w)
         r = np.exp(log_w - self.log_m)  # w / m_n in [0, 1]
+        self._record_ess(log_w)
+        if np.isnan(self.fbar):
+            self.fbar = f
+        else:
+            self.fbar += r * (f - self.fbar)
         d = x - self.xhat
         if self.adapt_covariance:  # weighted covariance, West's recursion
             self.C = (1 - r) * (self.C + r * np.outer(d, d))
@@ -270,6 +377,7 @@ class Barycenter:
         if abs(mt) <= self.cancel_tol * (abs(a) + abs(b)):
             self.n_rejected += 1
             return
+        self._record_ess(log_w.real)
         self.eta = (a * self.eta + b * x) / mt
         self._scale = new_scale + np.log(abs(mt))
         self._mt = mt / abs(mt)
@@ -316,18 +424,24 @@ class Barycenter:
         if other.is_complex != self.is_complex:
             raise ValueError("Cannot merge real-nu and complex-nu barycenters.")
         out = copy.deepcopy(self)
+        shift_self, shift_other = self._merge_shifts(other)
         if self.is_complex:
             self._merge_complex_into(out, other)
         else:
-            log_m = np.logaddexp(self.log_m, other.log_m)
+            log_ma, log_mb = self.log_m + shift_self, other.log_m + shift_other
+            log_m = np.logaddexp(log_ma, log_mb)
             if np.isfinite(log_m):
-                a = np.exp(self.log_m - log_m)
-                b = np.exp(other.log_m - log_m)
+                a = np.exp(log_ma - log_m)
+                b = np.exp(log_mb - log_m)
                 out.xhat = a * self.xhat + b * other.xhat
                 if self.adapt_covariance:
                     d = self.xhat - other.xhat
                     out.C = a * self.C + b * other.C + a * b * np.outer(d, d)
+                if not np.isnan(self.fbar) and not np.isnan(other.fbar):
+                    out.fbar = a * self.fbar + b * other.fbar
             out.log_m = log_m
+        out._log_s1 = np.logaddexp(self._log_s1 + shift_self, other._log_s1 + shift_other)
+        out._log_s2 = np.logaddexp(self._log_s2 + 2 * shift_self, other._log_s2 + 2 * shift_other)
         out.n_evals = self.n_evals + other.n_evals
         out.n_tells = self.n_tells + other.n_tells
         out.n_rejected = self.n_rejected + other.n_rejected
@@ -337,6 +451,25 @@ class Barycenter:
         out.step = np.zeros(self.dim)
         out._x0_pending = False
         return out
+
+    def _merge_shifts(self, other: Barycenter) -> tuple[float, float]:
+        """Log-weight offsets that put two normalized searches on a common reference.
+
+        With ``normalize`` each search measures ``f`` from its own first value ``f0`` in units
+        of its own ``objective_scale``. Re-anchoring both at the lower ``f0`` makes equal
+        objective values weigh the same (exactly when the scales agree). Without ``normalize``
+        the offsets are zero.
+        """
+        if not (self.normalize and other.normalize) or callable(self.nu):
+            return 0.0, 0.0
+        anchors = [p._f_anchor for p in (self, other)]
+        if any(np.isnan(a) for a in anchors):
+            return 0.0, 0.0
+        ref = min(anchors)
+        nu = float(np.real(self.nu))
+        return tuple(  # type: ignore[return-value]
+            -nu * (a - ref) / p.objective_scale for a, p in zip(anchors, (self, other))
+        )
 
     def _merge_complex_into(self, out: Barycenter, other: Barycenter) -> None:
         parts = [p for p in (self, other) if p._mt != 0]
@@ -364,20 +497,88 @@ class BaryResult:
     """Outcome of :func:`minimize`."""
 
     x: np.ndarray
-    """Barycenter estimate."""
+    """Barycenter estimate (of the run that found ``x_best`` when restarting)."""
     x_best: np.ndarray | None
     """Best evaluated test point."""
     f_best: float
     """Objective value at ``x_best`` (as measured, i.e. possibly noisy)."""
     n_evals: int
-    """Number of oracle calls (including repeats)."""
+    """Number of oracle calls (including repeats), over all runs."""
     nit: int
-    """Number of ask/tell iterations."""
+    """Number of ask/tell iterations, over all runs."""
     log_m: float
     reason: str
-    """Why the run stopped: ``iterations``, ``max_evals``, ``xtol``, ``patience`` or
-    ``callback``."""
+    """Why the (last) run stopped: ``iterations``, ``max_evals``, ``xtol``, ``patience``,
+    ``min_ess`` or ``callback``."""
     optimizer: Barycenter
+    """Optimizer of the run that found ``x_best``."""
+    runs: list[RunSummary] = field(default_factory=list)
+    """One entry per run (a single entry without restarts)."""
+
+
+@dataclass
+class RunSummary:
+    """Summary of one run inside :func:`minimize` (several when restarting)."""
+
+    x: np.ndarray
+    f_best: float
+    n_evals: int
+    nit: int
+    reason: str
+    sigma_scale: float
+    """Multiplier applied to the initial ``sigma`` for this run."""
+
+
+RESTART_REASONS = ("xtol", "patience", "min_ess")
+
+
+def _run(
+    opt: Barycenter,
+    evaluate: Callable,
+    *,
+    iterations: int,
+    batch_size: int,
+    max_calls: int | None,
+    repeats: int,
+    xtol: float | None,
+    window: int,
+    patience: int | None,
+    ftol: float,
+    min_ess: float | None,
+    callback: Callable[[Barycenter], bool] | None,
+) -> tuple[str, int, int]:
+    """One search until a stopping criterion; returns ``(reason, n_calls, nit)``."""
+    history: deque = deque([opt.xhat.copy()], maxlen=window + 1)
+    n_calls = 0
+    best_seen, last_improvement = np.inf, 0
+    reason = "iterations"
+    nit = 0
+    for nit in range(1, iterations + 1):
+        k = batch_size
+        if max_calls is not None:
+            k = min(k, (max_calls - n_calls) // repeats)
+            if k < 1:
+                return "max_evals", n_calls, nit - 1
+        xs = opt.ask(k)
+        opt.tell(xs, [evaluate(x) for x in xs])
+        n_calls += k * repeats
+
+        history.append(opt.xhat.copy())
+        if opt.f_best < best_seen - ftol:
+            best_seen, last_improvement = opt.f_best, nit
+
+        if callback is not None and callback(opt):
+            return "callback", n_calls, nit
+        if xtol is not None and len(history) == history.maxlen:
+            if np.linalg.norm(history[-1] - history[0]) < xtol:
+                return "xtol", n_calls, nit
+        if patience is not None and nit - last_improvement >= patience:
+            return "patience", n_calls, nit
+        if min_ess is not None and opt.n_evals >= window and opt.ess < min_ess:
+            return "min_ess", n_calls, nit
+        if max_calls is not None and n_calls >= max_calls:
+            return "max_evals", n_calls, nit
+    return reason, n_calls, nit
 
 
 def minimize(
@@ -391,67 +592,111 @@ def minimize(
     window: int = 50,
     patience: int | None = None,
     ftol: float = 0.0,
+    min_ess: float | None = None,
     repeats: int = 1,
     callback: Callable[[Barycenter], bool] | None = None,
+    restarts: int = 0,
+    restart_sigma_factor: float = 1.0,
+    restart_sigma_max: float = 4.0,
+    restart_from: str = "best",
     **kwargs,
 ) -> BaryResult:
     """Minimize ``oracle`` with the barycenter method.
 
-    Stopping criteria (#83), any of which ends the run:
+    Stopping criteria (#83), any of which ends a run:
 
-    - ``iterations``: number of ask/tell rounds;
-    - ``max_evals``: budget of oracle calls (counting ``repeats``);
+    - ``iterations``: number of ask/tell rounds (per run);
+    - ``max_evals``: budget of oracle calls (counting ``repeats``), over all runs;
     - ``xtol``: ``||xhat_t - xhat_{t-window}|| < xtol``;
     - ``patience``: ``f_best`` did not improve by more than ``ftol`` for that many rounds;
+    - ``min_ess``: the effective sample size of the weights fell below this value (#108);
     - ``callback(optimizer)`` returned ``True``.
 
     ``repeats > 1`` averages that many oracle calls per test point (#85).
+
+    Restarts (#111): with ``restarts=k``, a run that stops by stagnation (``xtol``,
+    ``patience`` or ``min_ess``) is followed by a fresh run, until ``k`` restarts or the
+    budget are used. ``sigma`` is multiplied by ``restart_sigma_factor`` at each restart
+    (capped at ``restart_sigma_max`` times the initial value). ``restart_from="best"`` restarts
+    at the best point found, which resets the accumulated weights (helps on curved valleys
+    such as Rosenbrock); ``restart_from="perturbed"`` adds noise of the new curiosity scale to
+    leave the current basin (helps on multimodal functions such as Ackley, best with
+    ``restart_sigma_factor=2``). Runs are not merged (they may sit in different basins); the
+    result comes from the run that found the best point. If no stagnation criterion is
+    given, ``patience = 30 * dim`` (at least 100) is used.
+
     Remaining keyword arguments go to :class:`Barycenter`.
     """
-    opt = Barycenter(x0, **kwargs)
+    if restarts < 0:
+        raise ValueError("restarts must be >= 0.")
+    if restart_from not in ("best", "perturbed"):
+        raise ValueError("restart_from must be 'best' or 'perturbed'.")
     evaluate = averaged(oracle, repeats)
-    history: deque = deque([opt.xhat.copy()], maxlen=window + 1)
-    n_calls = 0
-    best_seen, last_improvement = np.inf, 0
-    reason = "iterations"
-    nit = 0
+    opt = Barycenter(x0, **kwargs)
+    if restarts and xtol is None and patience is None and min_ess is None:
+        patience = max(100, 30 * opt.dim)
 
-    for nit in range(1, iterations + 1):
-        k = batch_size
-        if max_evals is not None:
-            k = min(k, (max_evals - n_calls) // repeats)
-            if k < 1:
-                reason, nit = "max_evals", nit - 1
-                break
-        xs = opt.ask(k)
-        opt.tell(xs, [evaluate(x) for x in xs])
-        n_calls += k * repeats
-
-        history.append(opt.xhat.copy())
-        if opt.f_best < best_seen - ftol:
-            best_seen, last_improvement = opt.f_best, nit
-
-        if callback is not None and callback(opt):
-            reason = "callback"
+    runs: list[RunSummary] = []
+    best_opt = opt
+    total_calls = total_nit = 0
+    sigma_scale = 1.0
+    while True:
+        remaining = None if max_evals is None else max_evals - total_calls
+        reason, calls, nit = _run(
+            opt,
+            evaluate,
+            iterations=iterations,
+            batch_size=batch_size,
+            max_calls=remaining,
+            repeats=repeats,
+            xtol=xtol,
+            window=window,
+            patience=patience,
+            ftol=ftol,
+            min_ess=min_ess,
+            callback=callback,
+        )
+        total_calls += calls
+        total_nit += nit
+        runs.append(RunSummary(opt.xhat.copy(), opt.f_best, calls, nit, reason, sigma_scale))
+        if opt.f_best < best_opt.f_best or opt is best_opt:
+            best_opt = opt
+        out_of_budget = max_evals is not None and total_calls + repeats > max_evals
+        if len(runs) > restarts or reason not in RESTART_REASONS or out_of_budget:
             break
-        if xtol is not None and len(history) == history.maxlen:
-            if np.linalg.norm(history[-1] - history[0]) < xtol:
-                reason = "xtol"
-                break
-        if patience is not None and nit - last_improvement >= patience:
-            reason = "patience"
-            break
-        if max_evals is not None and n_calls >= max_evals:
-            reason = "max_evals"
-            break
+        sigma_scale = min(sigma_scale * restart_sigma_factor, restart_sigma_max)
+        opt = _restart(opt, best_opt, kwargs, sigma_scale, restart_from)
 
     return BaryResult(
-        x=opt.xhat.copy(),
-        x_best=None if opt.x_best is None else opt.x_best.copy(),
-        f_best=opt.f_best,
-        n_evals=n_calls,
-        nit=nit,
-        log_m=float(opt.log_m),
+        x=best_opt.xhat.copy(),
+        x_best=None if best_opt.x_best is None else best_opt.x_best.copy(),
+        f_best=best_opt.f_best,
+        n_evals=total_calls,
+        nit=total_nit,
+        log_m=float(best_opt.log_m),
         reason=reason,
-        optimizer=opt,
+        optimizer=best_opt,
+        runs=runs,
     )
+
+
+def _restart(
+    last: Barycenter, best: Barycenter, kwargs: dict, sigma_scale: float, restart_from: str
+) -> Barycenter:
+    """New run with a larger curiosity and a fresh seed.
+
+    ``restart_from="best"`` starts at the best point found; ``"perturbed"`` starts at that
+    point plus Gaussian noise with the new run's curiosity scale, to leave the current basin.
+    """
+    sigma = kwargs.get("sigma", 0.5)
+    if callable(sigma):
+        base = sigma
+        new_sigma: object = lambda n: sigma_scale * np.asarray(base(n))  # noqa: E731
+    else:
+        new_sigma = sigma_scale * np.asarray(sigma, dtype=float)
+    seed = int(last.rng.integers(2**63 - 1))
+    start = best.x_best if best.x_best is not None else best.xhat
+    if restart_from == "perturbed":
+        scale = new_sigma(0) if callable(new_sigma) else new_sigma
+        start = start + last.rng.normal(0.0, 1.0, size=start.shape) * np.asarray(scale)
+    return Barycenter(start, **{**kwargs, "sigma": new_sigma, "rng": seed})
