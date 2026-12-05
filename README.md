@@ -2,13 +2,15 @@
 [![python](https://img.shields.io/pypi/pyversions/pybary.svg)](https://pypi.org/project/pybary/)
 [![codecov](https://codecov.io/gh/asmove/pybary/branch/main/graph/badge.svg?token=G8TVJ4X32L)](https://codecov.io/gh/asmove/pybary)
 [![downloads](https://img.shields.io/pypi/dm/pybary)](https://pypi.org/project/pybary/)
-[![Binder](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/asmove/pybary/HEAD)
+[![Binder](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/asmove/pybary/HEAD?labpath=examples%2Fexample.ipynb)
+[![docs](https://img.shields.io/badge/docs-asmove.github.io%2Fpybary-blue)](https://asmove.github.io/pybary/)
 
 Pybary
 ========
 
 ![A sniffer optimizer](https://github.com/asmove/pybary/blob/main/images/pybary-tiny.png?raw=true)
 
+<!-- --8<-- [start:intro] -->
 Barycenter method for direct (derivative-free) optimization in Python.
 Original article: F. Pait, *The Barycenter Method for Direct Optimization*,
 [arXiv:1801.10533](https://arxiv.org/abs/1801.10533); overview with experiments:
@@ -44,9 +46,13 @@ res.x_best   # best evaluated point, res.f_best its value
 res.reason   # why it stopped: iterations, max_evals, xtol, patience, callback
 ```
 
-More examples in [`examples/`](examples): `python examples/example.py`,
-`python examples/tracking.py`, or the notebook `examples/example.ipynb`.
+More examples in [`examples/`](https://github.com/asmove/pybary/tree/main/examples): `python examples/example.py`,
+`python examples/tracking.py`, or the notebook `examples/example.ipynb`
+([open in Binder](https://mybinder.org/v2/gh/asmove/pybary/HEAD?labpath=examples%2Fexample.ipynb)).
+Full documentation: [asmove.github.io/pybary](https://asmove.github.io/pybary/).
+<!-- --8<-- [end:intro] -->
 
+<!-- --8<-- [start:guide] -->
 API
 ---
 
@@ -165,8 +171,12 @@ res.optimizer.eta                          # complex barycenter; res.x == abs(et
 res.optimizer.n_rejected                   # points rejected because weights cancelled
 ```
 
-It reduces the averaging bias noticeably in low dimension. Large noise can make it unreliable
-(the paper warns about this), and it has no gradient estimate.
+It reduces the typical averaging bias in low dimension, but the complex recursion is numerically
+sensitive and has a heavy tail: on a 2-D parabola over 40 seeds, `nu = 1 + 5j` brings the median
+error from 0.12 (real `nu = 1`) to 0.02, yet about 1 run in 5 ends far from the minimizer; with
+`nu = 1 + 2j` it is 1 run in 40. Prefer a moderate imaginary part, check `res.x_best`, or run
+several seeds and compare. Large noise can make it unreliable (the paper warns about this), and it
+has no gradient estimate.
 
 ### Adaptive covariance (experimental)
 
@@ -201,13 +211,15 @@ The same `merge` works as a reduce step in Dask, Ray or Spark.
 (Stein's identity, i.e. Theorem 1 read backwards). It is meant for diagnostics or for handing
 over to a local gradient method; it assumes the told points came from `ask`.
 
+<!-- --8<-- [end:guide] -->
+
 Benchmarks
 ----------
 
-[`benchmarks/run.py`](benchmarks/run.py) compares the method with Nelder-Mead (SciPy), CMA-ES and
+[`benchmarks/run.py`](https://github.com/asmove/pybary/blob/main/benchmarks/run.py) compares the method with Nelder-Mead (SciPy), CMA-ES and
 random search on sphere, Rosenbrock, Rastrigin and Ackley (2, 10, 30 dimensions, with and without
 noise). Results and observations are in
-[`benchmarks/results/RESULTS.md`](benchmarks/results/RESULTS.md). In short: CMA-ES is stronger
+[`benchmarks/results/RESULTS.md`](https://github.com/asmove/pybary/blob/main/benchmarks/results/RESULTS.md). In short: CMA-ES is stronger
 overall, while the barycenter estimate stands out under measurement noise.
 
 ```bash
@@ -224,5 +236,10 @@ The project uses [uv](https://docs.astral.sh/uv/):
 uv sync                          # creates .venv with the package and the dev group
 uv run pytest
 uv run pre-commit run --all-files
-uv build && uv publish           # release
+uv run mypy
+uv run --group docs mkdocs serve       # documentation at http://127.0.0.1:8000
 ```
+
+Releases: bump the version and push the tag (`just bump v=patch|minor|major` or
+`make bump v=...`). The tag triggers `.github/workflows/release.yaml`, which tests, builds,
+publishes to PyPI with trusted publishing and creates the GitHub Release from `CHANGELOG.md`.

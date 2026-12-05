@@ -167,9 +167,10 @@ class Barycenter:
             return float(np.exp(self.log_m))
 
     def current_nu(self) -> float | complex:
-        nu = self.nu(self.n_evals) if callable(self.nu) else self.nu
-        nu = complex(nu) if self.is_complex else float(nu)
-        if not np.real(nu) > 0:
+        """Weight exponent for the next evaluation (evaluates the schedule, if any)."""
+        raw = self.nu(self.n_evals) if callable(self.nu) else self.nu
+        nu: float | complex = complex(raw) if self.is_complex else float(raw.real)
+        if not nu.real > 0:
             raise ValueError("nu must be positive (positive real part if complex).")
         return nu
 
@@ -241,7 +242,7 @@ class Barycenter:
                 self.f_best, self.x_best = f, x.copy()
             if np.isnan(f) or f == np.inf:
                 continue  # zero weight
-            if self.is_complex:
+            if isinstance(nu, complex):
                 self._update_complex(x, -nu * f)
             else:
                 self._update_real(x, -nu * f, nu)
@@ -354,6 +355,7 @@ class Barycenter:
 
     @staticmethod
     def merge_all(parts: Iterable[Barycenter]) -> Barycenter:
+        """Merge any number of partial barycenters (left fold of :meth:`merge`)."""
         return reduce(Barycenter.merge, parts)
 
 

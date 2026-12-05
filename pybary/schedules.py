@@ -21,6 +21,7 @@ Schedule = Callable[[int], float]
 
 
 def constant(value: float) -> Schedule:
+    """Always ``value``."""
     return lambda n: float(value)
 
 

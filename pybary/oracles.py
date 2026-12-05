@@ -57,6 +57,7 @@ class PartialOracle:
         self.n_calls = 0
 
     def next_index(self) -> int:
+        """Index of the term evaluated by the next call."""
         if self.order == "cyclic":
             return self.n_calls % self.n_terms
         return int(self.rng.integers(self.n_terms))

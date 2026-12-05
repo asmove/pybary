@@ -1,1 +1,4 @@
-numpy>=1.22
+# Binder environment for examples/example.ipynb (#103)
+.
+matplotlib>=3.7
+ipywidgets>=8
