@@ -18,12 +18,19 @@ def averaged(oracle: Callable, repeats: int) -> Callable:
         raise ValueError("repeats must be >= 1.")
     if repeats == 1:
         return oracle
+    return Averaged(oracle, repeats)
 
-    def mean_oracle(x):
-        return float(np.mean([np.asarray(oracle(x), dtype=float) for _ in range(repeats)]))
 
-    mean_oracle.repeats = repeats  # type: ignore[attr-defined]
-    return mean_oracle
+class Averaged:
+    """Picklable mean of ``repeats`` oracle calls (works with process pools, #113)."""
+
+    def __init__(self, oracle: Callable, repeats: int):
+        self.oracle = oracle
+        self.repeats = repeats
+
+    def __call__(self, x) -> float:
+        values = [np.asarray(self.oracle(x), dtype=float) for _ in range(self.repeats)]
+        return float(np.mean(values))
 
 
 class PartialOracle:
