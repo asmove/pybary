@@ -224,21 +224,26 @@ the componentwise modulus of the complex barycenter, which requires nonnegative 
 test points are kept `>= 0` automatically, so shift your variables if needed.
 
 ```python
-res = minimize(f, x0, nu=1 + 2j)          # x0 >= 0
-res.optimizer.eta                          # complex barycenter; res.x == abs(eta)
+res = minimize(f, x0, nu=1 + 2j)          # paper: x0 >= 0, res.x == abs(eta)
+res = minimize(f, x0, nu=1 + 1j, adapt_phase=True, complex_estimator="real")  # recommended
+res.optimizer.eta                          # complex barycenter
 res.optimizer.n_rejected                   # points rejected because weights cancelled
 ```
+
+`complex_estimator="real"` uses `Re(eta)`, which needs no sign constraint and no shift of the
+variables. `adapt_phase=True` reads `Im(nu)` as a dimensionless target and sets the imaginary part
+to `Im(nu) / sd_w(f)`, the `|w|`-weighted spread of the objective values, so the phases stay
+coherent in any dimension (the sphere in 30-D went from 8.04 to 0.045 in the benchmarks).
 
 It reduces the typical averaging bias in low dimension. The complex weights can nearly cancel:
 then `eta = sum w x / sum w` blows up and throws the estimate far away. The `cancel_tol` guard
 (default 0.5) rejects a test point when adding its weight would leave less than half of the summed
 magnitudes. On a 2-D parabola over 40 seeds, it brought the runs that end far from the minimizer
 from 8 to 0 with `nu = 1 + 5j` (and from 13 to 1 with `1 + 10j`) while improving the median error,
-and it rejects only a handful of points. The variant remains weak in high dimension with a fixed
-imaginary part, large noise can make it unreliable (the paper warns about this), and it has no
-gradient estimate. The [analysis page](https://asmove.github.io/pybary/complex_nu/) derives why and
-how to choose `Im(nu)`: keep `Im(nu) * sd(f)` of order 1, which on the sphere means
-`Im(nu) ~ 1/sqrt(dim)`.
+and it rejects only a handful of points. With a fixed imaginary part the variant collapses in high
+dimension. Large noise can make it unreliable (the paper warns about this), and it has no gradient
+estimate. The [analysis page](https://asmove.github.io/pybary/complex_nu/) derives the discount
+and coherence formulas behind these rules.
 
 ### Adaptive covariance (experimental)
 

@@ -74,17 +74,18 @@ Choosing \(q \propto 1/\sqrt d\), such that \(4q^2\sigma^4/(1+2r\sigma^2)^2 = \k
 The searches confirm it. On the sphere centred at \(2\cdot\mathbf 1\) (inside \(x \ge 0\)), with
 a budget of \(500d\) and 10 seeds:
 
-| dim | real \(\nu=1\) | \(\nu = 1+2i\) | \(q \propto 1/\sqrt d\) (equal to 2 in 2-D) |
-|---|---|---|---|
-| 2 | 0.0079 | **0.0014** | **0.0014** |
-| 5 | 0.026 | **0.0038** | 0.0080 |
-| 10 | 0.028 | **0.010** | 0.016 |
-| 20 | 0.040 | 1.97 (5/10 runs fail) | **0.029** |
-| 30 | 0.058 | 15 (10/10 fail) | **0.047** |
+| dim | real \(\nu=1\) | \(\nu = 1+2i\) | \(q \propto 1/\sqrt d\) (equal to 2 in 2-D) | `adapt_phase`, \(c = 1\) |
+|---|---|---|---|---|
+| 2 | 0.0079 | 0.0014 | 0.0014 | **0.00043** |
+| 5 | 0.026 | **0.0038** | 0.0080 | 0.0054 |
+| 10 | 0.028 | **0.010** | 0.016 | 0.014 |
+| 20 | 0.040 | 1.97 (5/10 runs fail) | 0.029 | **0.022** |
+| 30 | 0.058 | 15 (10/10 fail) | 0.047 | **0.040** (1/10 fails) |
 
 ![Search vs dimension](images/complex_nu_dimension.png)
 
-With the scaling, the complex variant beats real \(\nu\) in every dimension. A fixed \(q=2\) is
+With the scaling, the complex variant beats real \(\nu\) in every dimension. The adaptive rule
+of section 7 (`adapt_phase`) does at least as well without knowing the dimension. A fixed \(q=2\) is
 even better up to 10-D: more discounting helps until the coherence collapses. The best target
 coherence is therefore below the 0.8 used here; this is a tuning question for an adaptive rule
 ([#118](https://github.com/asmove/pybary/issues/118)).
@@ -164,16 +165,47 @@ Runs that end far from the minimizer (2-D parabola, 20 seeds), and the median er
 The guard costs nothing when the phases are coherent and removes the failures when they are
 not. It treats the symptom of low coherence (section 2), whereas scaling \(q\) removes the cause.
 
+## 7. Implemented remedies
+
+Two options follow from sections 2 and 4.
+
+**`adapt_phase=True`** ([#118](https://github.com/asmove/pybary/issues/118)) reinterprets
+\(\operatorname{Im}\nu\) as a dimensionless target \(c\). At each evaluation it uses
+\(q = c / \operatorname{sd}_w(f)\), where \(\operatorname{sd}_w(f)\) is the standard deviation of
+the objective values weighted by \(\lvert w\rvert\), updated recursively. Weighting matters: a
+plain running standard deviation is dominated by test points on steep walls (on Rosenbrock it
+drove \(q\) to almost zero and the search fell back to real \(\nu\)). The weighted spread
+measures the points that actually carry weight. \(c = 1\) was the most robust target among
+\(c \in \{0.5, 1, 2, 3\}\).
+
+**`complex_estimator="real"`** ([#119](https://github.com/asmove/pybary/issues/119)) uses
+\(\hat x = \operatorname{Re}\eta\): no sign constraint and no shift of the variables.
+
+Benchmark suite (median of 5 seeds; recommendation \(f(\hat x)\)): the earlier configuration,
+\(\nu = 1 + 2i\) with \(\lvert\eta\rvert\) on variables shifted by +5, against
+`nu=1+1j, adapt_phase=True, complex_estimator="real"`:
+
+| case | real \(\nu = 1\) | before | after | CMA-ES |
+|---|---|---|---|---|
+| sphere 30-D | 0.059 | 8.04 | **0.045** | 1.5e-14 |
+| sphere 30-D, noisy | 0.060 | 8.74 | **0.035** | 0.10 |
+| Rastrigin 2-D | 6.13 | 23.2 | **1.94** | 1.0 |
+| Ackley 2-D | 0.086 | 0.148 | **0.040** | 1.3e-11 |
+| Rosenbrock 2-D | 1.09 | **0.245** | 0.346 | 3.3e-17 |
+| Rastrigin 2-D, noisy | 13.1 | **5.63** | 8.1 | 1.0 |
+
+The collapses in high dimension are gone. The few losses are moderate, and the variant now runs
+on any domain. Full tables are in [Benchmarks](benchmarks.md).
+
 ## Recommendations
 
-1. **Scale the imaginary part with the problem.** Keep \(q\,\sigma\,\lvert\nabla f\rvert\) and
-   \(q \cdot \operatorname{sd}(f)\) of order 1. For the sphere this means \(q \propto 1/\sqrt d\).
-   An adaptive rule that sets \(q = c/\operatorname{sd}(f)\) from the recent test points would make
-   this automatic ([#118](https://github.com/asmove/pybary/issues/118)).
+1. **Scale the imaginary part with the problem**, or let `adapt_phase=True` do it. Keep
+   \(q\,\sigma\,\lvert\nabla f\rvert\) and \(q \cdot \operatorname{sd}(f)\) of order 1; for the
+   sphere this means \(q \propto 1/\sqrt d\). With `adapt_phase`, start from `nu = 1 + 1j`.
 2. **Use it for drag, not for asymmetry.** The variant helps when early, high-gradient points
    bias the real barycenter. It does not help with asymmetric minima or heterogeneous partial
    evaluation.
 3. **Keep \(q\,\sigma_{\text{noise}} \lesssim 1\)** with noisy oracles.
-4. **Consider \(\operatorname{Re}\eta\)** as an option that removes the \(x \ge 0\) requirement
-   ([#119](https://github.com/asmove/pybary/issues/119)).
+4. **Use `complex_estimator="real"`** unless the coordinates are naturally nonnegative and close
+   to the origin, where the paper's modulus is slightly better.
 5. **Keep the guard** (`cancel_tol=0.5`).

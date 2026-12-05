@@ -16,8 +16,12 @@
   (plain) and 1.16 (normalized + auto) to 0.025, Ackley 30D to 2.0, and noisy Ackley 2D is the best
   of all methods. They do not help Rastrigin at this budget, and they cost precision on smooth
   problems, where the restarts spend budget elsewhere.
-- **The cancellation guard (`cancel_tol=0.5`) fixed the complex-`nu` failures (#106):** sphere 10D
-  goes from 25.8 to 0.015 (noisy: 0.0078). The variant is still poor in 30D.
+- **Complex `nu`** now runs as `nu=1+1j, adapt_phase=True, complex_estimator="real"` (#118, #119).
+  The phase adaptation removes the high-dimensional collapse (sphere 30D: 8.04 with a fixed
+  imaginary part, now 0.045; noisy: 8.74 to 0.035), and `Re(eta)` removes the need to shift the
+  variables. It improves the 2D multimodal cases (Rastrigin 2D: 23.2 to 1.94; Ackley 2D: 0.148 to
+  0.040) and stays close to real `nu` in higher dimension on the other functions. The cancellation guard
+  (`cancel_tol=0.5`, #106) remains in place.
 - **Decaying sigma** remains a strong hand-tuned option (Rosenbrock, Rastrigin); **momentum** has a
   small, mixed effect; **adaptive covariance** helps on Rosenbrock/Rastrigin but hurts the sphere
   and Ackley in high dimension; the **`nu` schedule** with generic settings did not help.

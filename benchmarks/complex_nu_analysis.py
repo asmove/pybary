@@ -143,6 +143,7 @@ def search_vs_dimension(seeds: int) -> dict:
             "real nu=1": 1.0,
             "complex q=2": 1 + 2j,
             "complex q~1/sqrt(d)": complex(1, q_scaled),
+            "adapt_phase c=1": (1 + 1j, {"adapt_phase": True}),
         }
 
     out: dict = {"dims": dims}
@@ -156,11 +157,12 @@ def search_vs_dimension(seeds: int) -> dict:
             return float(np.sum((x - c) ** 2))
 
         cells = []
-        for name, nu in variants(d).items():
+        for name, spec in variants(d).items():
+            nu, extra = spec if isinstance(spec, tuple) else (spec, {})
             vals, rejected = [], []
             for s in range(seeds):
                 x0 = np.random.default_rng(s).uniform(0.5, 3.5, d)
-                opt = run_search(f, x0, nu, 500 * d, s, sigma=sigma)
+                opt = run_search(f, x0, nu, 500 * d, s, sigma=sigma, **extra)
                 vals.append(f(opt.xhat))
                 rejected.append(opt.n_rejected)
             vals = np.array(vals)

@@ -18,6 +18,12 @@
   `minimize(..., map=...)` to evaluate each batch in parallel; `averaged` is now picklable (#113).
 - `examples/adaptive_control.py`: direct adaptive control with a drifting plant, the application
   proposed in the overview (#114).
+- `complex_estimator="real"`: complex `nu` with `xhat = Re(eta)`, translation-equivariant and
+  without the `x >= 0` requirement (#119).
+- `adapt_phase=True`: complex `nu` with `Im(nu)` read as a target and the imaginary part set to
+  `Im(nu) / sd_w(f)` (weighted spread of the objective), which removes the high-dimensional
+  collapse (#118).
+- `benchmarks/run.py --methods ...` reruns selected methods and merges them into the results.
 - Analysis of the complex-`nu` variant (`docs/complex_nu.md`, `benchmarks/complex_nu_analysis.py`):
   closed-form discount and phase-coherence formulas for Gaussian curiosity, the dimension
   scaling `Im(nu) ~ 1/sqrt(dim)`, bias, estimator, noise and guard experiments (#117).
