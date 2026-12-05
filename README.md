@@ -11,7 +11,8 @@ Pybary
 
 Barycenter method for direct (derivative-free) optimization in Python.
 Original article: F. Pait, *The Barycenter Method for Direct Optimization*,
-[arXiv:1801.10533](https://arxiv.org/abs/1801.10533).
+[arXiv:1801.10533](https://arxiv.org/abs/1801.10533); overview with experiments:
+[arXiv:2102.10467](https://arxiv.org/abs/2102.10467).
 
 The estimate is the barycenter of the test points `x_i` weighted by `exp(-nu * f(x_i))`.
 It is updated recursively with constant memory, and in expectation it moves along the
@@ -77,7 +78,7 @@ or to evaluate several points in parallel.
 | Parameter | Meaning |
 |---|---|
 | `nu` | Weight exponent (> 0), or a schedule `nu(n_evals)` from `pybary.schedules`. Larger `nu` concentrates weight on the best points. |
-| `sigma` | Standard deviation of the curiosity (exploration); scalar or one value per coordinate. |
+| `sigma` | Standard deviation of the curiosity (exploration); scalar, one value per coordinate, or a schedule `sigma(n_evals)`. |
 | `zeta` | Momentum: curiosity mean is `zeta * (previous barycenter step)`. The paper suggests `0 < zeta < 1` to damp oscillations; `0` is the plain search. |
 | `lambda_` | Forgetting factor in `(0, 1]`. Values `< 1` discount old points and let the estimate track a moving optimum (see `examples/tracking.py`). |
 | `project` | `None`, a `(lower, upper)` box, or a callable onto a convex set (`pybary.projections.box`, `ball`, `nonnegative`). Test points are projected, so the barycenter (a convex combination) stays feasible. |
@@ -93,6 +94,21 @@ convergence analysis, so these are practical criteria.
 
 Guidance
 --------
+
+### Shrinking the curiosity (`sigma` schedules)
+
+Every experiment in the 2021 overview decays the curiosity over the run, and it is the most
+effective extension in our benchmarks (Rosenbrock 30D: 484 to about 30). Pass a schedule:
+
+```python
+from pybary import minimize, schedules
+minimize(f, x0, sigma=schedules.geometric(0.5, 0.1 ** (1 / 5000)), max_evals=5000)  # 0.5 -> 0.05
+minimize(f, x0, sigma=schedules.linear(2.0, 0.4, 80), iterations=80)               # overview's banana
+```
+
+Shrinking too fast traps the search (slightly worse on Ackley in high dimension), so tie the
+decay to your evaluation budget. `examples/overview_experiments.py` reproduces the overview's three
+2-D experiments with and without decay.
 
 ### Bias and `nu` schedules
 

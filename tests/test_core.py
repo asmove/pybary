@@ -445,3 +445,61 @@ def test_adapted_curiosity_and_merge_covariance():
     b.tell(pb, [quad(x) for x in pb])
     u.tell(np.vstack([pa, pb]), [quad(x) for x in np.vstack([pa, pb])])
     assert_allclose(a.merge(b).C, u.C, atol=1e-10)
+
+
+# ------------------------------------------------------------------ #96 sigma schedules
+def test_sigma_schedule_receives_evaluation_count_and_validates():
+    calls = []
+
+    def sigma(n):
+        calls.append(n)
+        return 0.5
+
+    minimize(quad, [0, 0], iterations=4, sigma=sigma, rng=0)
+    assert calls[-3:] == [1, 2, 3]  # first ask returns x0 without drawing
+    with pytest.raises(ValueError, match="sigma"):
+        Barycenter([0.0], sigma=lambda n: -1.0)
+    opt = Barycenter([0.0], sigma=lambda n: 1.0 if n < 2 else -1.0, rng=0)
+    opt.tell([[0.0], [1.0]], [0.0, 0.0])
+    with pytest.raises(ValueError, match="sigma"):
+        opt.ask(1)
+
+
+def test_sigma_schedule_scales_curiosity():
+    opt = Barycenter([0.0], sigma=schedules.geometric(1.0, 0.5), rng=0)
+    opt.tell([[0.0]] * 10, [0.0] * 10)  # 10 evaluations -> sigma = 0.5**10
+    xs = opt.ask(1000)
+    assert np.std(xs) == pytest.approx(0.5**10, rel=0.1)
+
+
+def test_sigma_schedule_improves_overview_banana():
+    from examples.overview_experiments import EXPERIMENTS, run
+
+    banana = EXPERIMENTS[0]
+    with_schedule = np.median([banana.f(run(banana, s).xhat) for s in range(10)])
+    fixed = np.median([banana.f(run(banana, s, decay=False).xhat) for s in range(10)])
+    assert with_schedule < 0.5 * fixed
+
+
+def test_gradient_estimate_with_sigma_schedule_on_linear_function():
+    g = np.array([2.0, -1.0])
+    opt = Barycenter(
+        [0.0, 0.0], nu=1.0, sigma=lambda n: 0.2 if n < 5000 else 0.1, rng=0, grad_window=10_000
+    )
+    for _ in range(2):  # two asks with different sigma, same center (linear f moves xhat)
+        opt.xhat = np.zeros(2)
+        xs = opt.ask(5000)
+        opt.tell(xs, xs @ g)
+    assert_allclose(opt.gradient_estimate(), g, atol=0.15)
+
+
+# ------------------------------------------------------------------ #97 overview examples
+def test_overview_experiments_run_and_match_definitions():
+    from examples import overview_experiments as ov
+
+    assert ov.banana((1.0, 1.0)) == 0
+    assert ov.canoe((0.0, 0.0)) == 0
+    assert ov.canoe((0.1, -0.2)) > 0
+    assert ov.perturbed_quadratic((0.0, 0.0)) == pytest.approx(2 / 24)
+    for exp in ov.EXPERIMENTS:
+        assert exp.f(ov.run(exp, seed=0).xhat) < exp.f(exp.x0)

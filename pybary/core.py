@@ -69,8 +69,9 @@ class Barycenter:
         Weight exponent with positive real part, or a schedule ``nu(n_evals)``
         (see ``pybary.schedules``). A complex value selects the stationary-phase
         variant (#88): test points are kept nonnegative and ``xhat = |eta|``.
-    sigma : float or array_like
-        Standard deviation of the curiosity (scalar or one value per coordinate).
+    sigma : float, array_like or callable
+        Standard deviation of the curiosity (scalar or one value per coordinate), or a
+        schedule ``sigma(n_evals)`` such as ``schedules.linear(2, 0.4, 80)`` (#96).
     zeta : float
         Momentum factor: curiosity mean is ``zeta * dxhat`` (paper: ``0 < zeta < 1``).
     lambda_ : float
@@ -115,9 +116,8 @@ class Barycenter:
         if self.is_complex and adapt_covariance:
             raise ValueError("adapt_covariance is only available for real nu.")
 
-        self.sigma = np.asarray(sigma, dtype=float)
-        if np.any(self.sigma < 0):
-            raise ValueError("sigma must be nonnegative.")
+        self.sigma_spec = sigma
+        self.sigma = self._sigma_value(sigma(0) if callable(sigma) else sigma)
         self.zeta = float(zeta)
         self.lambda_ = float(lambda_)
         self._log_lambda = _log_lambda(lambda_)
@@ -152,6 +152,8 @@ class Barycenter:
         self._center = self.xhat.copy()
         self._mean = np.zeros(self.dim)
         self._ask_cov: np.ndarray | None = None
+        self._ask_sigma2 = self.sigma**2
+        self._grad_s2: deque = deque(maxlen=grad_window)
         self._grad_log_w: deque = deque(maxlen=grad_window)
         self._grad_z: deque = deque(maxlen=grad_window)
         self._grad_nu: deque = deque(maxlen=grad_window)
@@ -170,6 +172,19 @@ class Barycenter:
             raise ValueError("nu must be positive (positive real part if complex).")
         return nu
 
+    @staticmethod
+    def _sigma_value(value) -> np.ndarray:
+        sigma = np.asarray(value, dtype=float)
+        if np.any(sigma < 0) or not np.all(np.isfinite(sigma)):
+            raise ValueError("sigma must be nonnegative and finite.")
+        return sigma
+
+    def current_sigma(self) -> np.ndarray:
+        """Curiosity standard deviation for the next ``ask`` (evaluates the schedule)."""
+        if callable(self.sigma_spec):
+            return self._sigma_value(self.sigma_spec(self.n_evals))
+        return self.sigma
+
     def curiosity_covariance(self) -> np.ndarray | None:
         """Covariance used by ``ask`` when adapting, else ``None`` (isotropic sigma)."""
         if not self.adapt_covariance or self.n_evals < self.dim + 1:
@@ -186,6 +201,7 @@ class Barycenter:
             raise ValueError("k must be >= 1.")
         mean = self.zeta * self.step
         n_random = k - 1 if self._x0_pending else k
+        self.sigma = self.current_sigma()
         cov = self.curiosity_covariance()
         if cov is None:
             z = self.rng.normal(mean, self.sigma, size=(n_random, self.dim))
@@ -199,6 +215,7 @@ class Barycenter:
         self._center = self.xhat.copy()
         self._mean = mean
         self._ask_cov = cov
+        self._ask_sigma2 = self.sigma**2
         return np.array([self.project(x) for x in xs])
 
     def tell(self, xs, fs) -> None:
@@ -240,6 +257,7 @@ class Barycenter:
         self._grad_log_w.append(log_w)
         self._grad_z.append(x - self._center - self._mean)
         self._grad_nu.append(nu)
+        self._grad_s2.append(self._ask_sigma2 if self._ask_cov is None else None)
 
     def _update_complex(self, x: np.ndarray, log_w: complex) -> None:
         old = self._scale + self._log_lambda if self._mt != 0 else -np.inf
@@ -273,13 +291,15 @@ class Barycenter:
         log_w = np.array(self._grad_log_w)
         p = np.exp(log_w - log_w.max())
         p /= p.sum()
-        mean_z = p @ np.array(self._grad_z)
-        nu = float(np.mean(self._grad_nu))
+        z = np.array(self._grad_z)
+        nu = np.array(self._grad_nu)
         if self._ask_cov is not None:
-            return -np.linalg.solve(self._ask_cov, mean_z) / nu
-        if np.any(self.sigma == 0):
+            return -np.linalg.solve(self._ask_cov, p @ z) / float(np.mean(nu))
+        s2 = [np.broadcast_to(v, (self.dim,)) for v in self._grad_s2 if v is not None]
+        if len(s2) != len(z) or np.any(np.array(s2) == 0):
             return None
-        return -mean_z / (nu * self.sigma**2)
+        # per-point Stein scaling, so the estimate stays valid under a sigma schedule
+        return -(p @ (z / (nu[:, None] * np.array(s2))))
 
     def merge(self, other: Barycenter) -> Barycenter:
         """Combine two partial barycenters (#84).
