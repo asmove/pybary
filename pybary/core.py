@@ -23,9 +23,10 @@ from __future__ import annotations
 
 import copy
 from collections import deque
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from functools import reduce
-from typing import Callable, Iterable, Union
+from typing import Union
 
 import numpy as np
 

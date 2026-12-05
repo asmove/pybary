@@ -11,6 +11,9 @@
 - `x0` is now the first test point instead of being discarded (#75).
 
 ### Changed
+- Build and dependency management moved from Poetry to [uv](https://docs.astral.sh/uv/):
+  PEP 621 metadata, PEP 735 dependency groups (`dev`, `benchmarks`), `uv.lock`, and the
+  `uv_build` backend. `requirements_dev.txt` was removed; `requirements.txt` stays for Binder.
 - **Behavior change:** the curiosity mean is now `+zeta * (previous barycenter step)`, as in the
   paper (`0 < zeta < 1` damps oscillations). It was `-zeta * step` before. Runs with the default
   `zeta = 0` are unaffected (#77).

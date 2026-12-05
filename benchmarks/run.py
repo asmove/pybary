@@ -5,9 +5,9 @@ The paper reports no numerical experiments; this suite fills that gap and double
 regression check for the extensions.
 
 Usage:
-    pip install scipy cma matplotlib      # or: poetry install --with benchmarks
-    python benchmarks/run.py              # full run, writes benchmarks/results/
-    python benchmarks/run.py --quick      # small smoke run
+    uv sync --group benchmarks            # or: pip install scipy cma matplotlib
+    uv run python benchmarks/run.py       # full run, writes benchmarks/results/
+    uv run python benchmarks/run.py --quick   # small smoke run
 
 Metrics (median over seeds):
 - ``final``: true objective at each method's own recommendation (barycenter estimate
@@ -21,9 +21,9 @@ from __future__ import annotations
 import argparse
 import csv
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 import numpy as np
 

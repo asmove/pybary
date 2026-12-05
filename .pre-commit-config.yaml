@@ -8,7 +8,6 @@ repos:
       - id: check-case-conflict
       - id: check-json
       - id: check-toml
-        exclude: tests/fixtures/invalid_lock/poetry\.lock
       - id: check-yaml
       - id: pretty-format-json
         args: [--autofix, --no-ensure-ascii, --no-sort-keys]
@@ -20,8 +19,7 @@ repos:
     rev: v3.22.0
     hooks:
       - id: pyupgrade
-        args: [--py37-plus]
-        exclude: ^(install|get)-poetry.py$
+        args: [--py310-plus]
 
   - repo: https://github.com/hadialqattan/pycln
     rev: v2.6.1

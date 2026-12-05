@@ -5,15 +5,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
-          cache: "pip"
-      - name: Install linters
-        run: python -m pip install flake8 black isort
+          enable-cache: true
+      - name: Install dev dependencies
+        run: uv sync --locked
       - name: flake8
-        run: flake8 --max-line-length=100 pybary tests
+        run: uv run flake8 --max-line-length=100 pybary tests
       - name: black
-        run: black --check --line-length 100 pybary tests
+        run: uv run black --check pybary tests
       - name: isort
-        run: isort --check-only pybary tests
+        run: uv run isort --check-only pybary tests
