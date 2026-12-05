@@ -167,6 +167,7 @@ class Barycenter:
             return float(np.exp(self.log_m))
 
     def current_nu(self) -> float | complex:
+        """Weight exponent for the next evaluation (evaluates the schedule, if any)."""
         raw = self.nu(self.n_evals) if callable(self.nu) else self.nu
         nu: float | complex = complex(raw) if self.is_complex else float(raw.real)
         if not nu.real > 0:
@@ -354,6 +355,7 @@ class Barycenter:
 
     @staticmethod
     def merge_all(parts: Iterable[Barycenter]) -> Barycenter:
+        """Merge any number of partial barycenters (left fold of :meth:`merge`)."""
         return reduce(Barycenter.merge, parts)
 
 

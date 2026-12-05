@@ -3,6 +3,9 @@
 ## 0.3.0
 
 ### Fixed
+- The example notebook works again on the current API and on Binder; a test executes it (#103).
+- The complex-`nu` test asserted on 5 lucky seeds; it now checks median and failure rate, and the
+  heavy tail of the variant is documented (#106).
 - `bary_recursive` no longer turns the estimate into a `(1, n)` array; index-based oracles work (#72).
 - Weights are computed in log scale (LogSumExp), so large or very negative objective values no
   longer produce `nan` or `ZeroDivisionError` (#73).
@@ -43,6 +46,11 @@
   (#97).
 - Benchmark variants `bary+momentum` and `bary+sigma-decay`; observations kept in
   `benchmarks/OBSERVATIONS.md` (#98).
+- Release workflow: tags `v*` are tested, built, published to PyPI with trusted publishing, and
+  released on GitHub with the changelog section (#101).
+- CI job testing the lowest declared dependency versions (numpy 1.22 on Python 3.10) (#102).
+- `py.typed` marker and mypy in CI (#104).
+- Documentation site (MkDocs Material + mkdocstrings) deployed to GitHub Pages (#105).
 
 ### Added (fixes phase)
 - `rng` parameter (seed or `numpy.random.Generator`) in `bary_recursive` (#78).

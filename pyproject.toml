@@ -41,6 +41,10 @@ dev = [
     "matplotlib>=3.7",
 ]
 benchmarks = ["scipy>=1.10", "cma>=3.3", "matplotlib>=3.7"]
+docs = [
+    "mkdocs-material>=9.5",
+    "mkdocstrings[python]>=0.26",
+]
 
 [tool.uv]
 default-groups = ["dev"]
