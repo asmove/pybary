@@ -82,6 +82,7 @@ or to evaluate several points in parallel.
 | `lambda_` | Forgetting factor in `(0, 1]`. Values `< 1` discount old points and let the estimate track a moving optimum (see `examples/tracking.py`). |
 | `project` | `None`, a `(lower, upper)` box, or a callable onto a convex set (`pybary.projections.box`, `ball`, `nonnegative`). Test points are projected, so the barycenter (a convex combination) stays feasible. |
 | `rng` | Seed or `numpy.random.Generator`. |
+| `adapt_covariance`, `cov_scale`, `sigma_min` | Experimental: draw the curiosity from the weighted covariance of the test points (see below). |
 
 ### `minimize` stopping criteria
 
@@ -131,7 +132,33 @@ minimize(oracle, x0, nu=0.5, lambda_=0.99)
 
 Each value is an unbiased but noisy estimate of `f`. It works well when the terms are of similar
 magnitude; when they differ a lot, the occasional very low term dominates the exponential weights
-and the estimate gets stuck. A small `nu` and `lambda_ < 1` help.
+and the estimate gets stuck. A small `nu` and `lambda_ < 1` help. The paper suggests the
+complex-`nu` variant for this setting; in our tests with very heterogeneous terms it instead locks
+onto the stationary point of an individual term, so it is not a fix for that case.
+
+### Complex `nu` (stationary phase)
+
+With complex `nu = r + iq`, measurements taken where the gradient is large rotate quickly in phase
+and partially cancel, so tests away from critical points count less (Theorem 3). The estimate is
+the componentwise modulus of the complex barycenter, which requires nonnegative coordinates:
+test points are kept `>= 0` automatically, so shift your variables if needed.
+
+```python
+res = minimize(f, x0, nu=1 + 2j)          # x0 >= 0
+res.optimizer.eta                          # complex barycenter; res.x == abs(eta)
+res.optimizer.n_rejected                   # points rejected because weights cancelled
+```
+
+It reduces the averaging bias noticeably in low dimension. Large noise can make it unreliable
+(the paper warns about this), and it has no gradient estimate.
+
+### Adaptive covariance (experimental)
+
+`adapt_covariance=True` keeps the weighted covariance `C` of the test points (updated
+recursively, and merged exactly by `merge`) and draws the curiosity from
+`cov_scale**2 * C + sigma_min**2 * I` after a warm-up of `dim + 1` points. It helps a lot on
+curved or ill-conditioned problems (Rosenbrock, Rastrigin in the benchmarks) and hurts on others
+(sphere, Ackley in high dimension), so it stays opt-in.
 
 ### Parallel search
 
@@ -157,6 +184,20 @@ The same `merge` works as a reduce step in Dask, Ray or Spark.
 `opt.gradient_estimate()` returns a smoothed gradient estimate from recent test points
 (Stein's identity, i.e. Theorem 1 read backwards). It is meant for diagnostics or for handing
 over to a local gradient method; it assumes the told points came from `ask`.
+
+Benchmarks
+----------
+
+[`benchmarks/run.py`](benchmarks/run.py) compares the method with Nelder-Mead (SciPy), CMA-ES and
+random search on sphere, Rosenbrock, Rastrigin and Ackley (2, 10, 30 dimensions, with and without
+noise). Results and observations are in
+[`benchmarks/results/RESULTS.md`](benchmarks/results/RESULTS.md). In short: CMA-ES is stronger
+overall, while the barycenter estimate stands out under measurement noise.
+
+```bash
+poetry install --with benchmarks
+python benchmarks/run.py
+```
 
 Development
 -----------
