@@ -62,7 +62,9 @@ API
 |---|---|
 | `bary_batch(oracle, xs, nu=3, lambda_=1)` | Barycenter of given test points (oldest first). |
 | `bary_recursive(oracle, x0, nu=3, sigma=0.5, zeta=0, lambda_=1, iterations=1000, rng=None)` | Recursive search; returns `(m, xhat)`. |
-| `minimize(oracle, x0, ...)` | Recursive search with stopping criteria, best point, constraints, repeats; returns a `BaryResult`. |
+| `minimize(oracle, x0, ...)` | Recursive search with stopping criteria, best point, constraints, repeats, restarts; returns a `BaryResult`. |
+| `parallel_minimize(oracle, x0, n_runs=...)` | Independent searches in parallel processes, merged into one `BaryResult`. |
+| `scipy_method` | Custom method for `scipy.optimize.minimize`. |
 
 ### `Barycenter`: ask/tell
 
@@ -246,21 +248,56 @@ curved or ill-conditioned problems (Rosenbrock, Rastrigin in the benchmarks) and
 ### Parallel search
 
 Partial barycenters from independent searches combine exactly by weighted averaging, an
-associative and commutative operation:
+associative and commutative operation. `parallel_minimize` runs independent searches in a
+process pool (or any `concurrent.futures` executor) and merges them:
+
+```python
+from pybary import parallel_minimize
+
+res = parallel_minimize(f, x0, n_runs=8, iterations=2000, adapt_sigma=True, rng=0)
+res.x        # merged barycenter
+res.x_best   # best point of all runs; res.runs has one summary per run
+```
+
+For an expensive oracle, evaluate the points of each batch in parallel instead:
 
 ```python
 from concurrent.futures import ProcessPoolExecutor
-from pybary import Barycenter, minimize
-
-def run(seed):
-    return minimize(f, x0, iterations=2000, rng=seed).optimizer
+from pybary import minimize
 
 with ProcessPoolExecutor() as pool:
-    parts = list(pool.map(run, range(8)))
-best = Barycenter.merge_all(parts)
+    res = minimize(f, x0, batch_size=8, map=pool.map, max_evals=4000)
 ```
 
-The same `merge` works as a reduce step in Dask, Ray or Spark.
+`f` must be picklable (a module-level function, not a lambda) for process pools. The same
+`Barycenter.merge` works as a reduce step in Dask, Ray or Spark. Merging averages the runs, so on
+multimodal problems, where runs may end in different basins, prefer `res.x_best`.
+
+### SciPy interface
+
+`scipy_method` plugs the barycenter method into `scipy.optimize.minimize`:
+
+```python
+from scipy.optimize import minimize
+from pybary import scipy_method
+
+res = minimize(f, x0, method=scipy_method, bounds=[(-5, 5)] * len(x0),
+               options={"maxfev": 5000, "adapt_sigma": True, "rng": 0})
+res.x, res.fun, res.nfev, res.success, res.message
+```
+
+`maxiter`, `maxfev` and `xatol` map to `iterations`, `max_evals` and `xtol`; any other option
+goes to `pybary.minimize`. Bounds become the box projection; general constraints are not
+supported. `res.fun` is the value at the barycenter estimate (one extra evaluation), and
+`res.x_best`/`res.f_best` hold the best evaluated point. SciPy is optional.
+
+### Adaptive control
+
+The overview proposes direct adaptive control as the method's main application: tuning a
+controller from cost measurements alone while the plant drifts.
+`examples/adaptive_control.py` tunes the gain of a drifting first-order plant online, one closed-loop
+episode per test point. With `lambda_ = 0.95` the estimate follows the optimal gain (mean error
+0.04); with `lambda_ = 1` it keeps averaging over the whole history and falls behind (0.23).
 
 ### Gradient estimate
 

@@ -21,6 +21,7 @@ Test points are ``xhat + z`` with curiosity ``z ~ N(zeta * dxhat, Sigma)``, wher
 
 from __future__ import annotations
 
+import builtins
 import copy
 from collections import deque
 from collections.abc import Callable, Iterable
@@ -546,6 +547,7 @@ def _run(
     ftol: float,
     min_ess: float | None,
     callback: Callable[[Barycenter], bool] | None,
+    map_fn: Callable = map,
 ) -> tuple[str, int, int]:
     """One search until a stopping criterion; returns ``(reason, n_calls, nit)``."""
     history: deque = deque([opt.xhat.copy()], maxlen=window + 1)
@@ -560,7 +562,7 @@ def _run(
             if k < 1:
                 return "max_evals", n_calls, nit - 1
         xs = opt.ask(k)
-        opt.tell(xs, [evaluate(x) for x in xs])
+        opt.tell(xs, list(map_fn(evaluate, xs)))
         n_calls += k * repeats
 
         history.append(opt.xhat.copy())
@@ -599,6 +601,7 @@ def minimize(
     restart_sigma_factor: float = 1.0,
     restart_sigma_max: float = 4.0,
     restart_from: str = "best",
+    map: Callable | None = None,
     **kwargs,
 ) -> BaryResult:
     """Minimize ``oracle`` with the barycenter method.
@@ -625,8 +628,14 @@ def minimize(
     result comes from the run that found the best point. If no stagnation criterion is
     given, ``patience = 30 * dim`` (at least 100) is used.
 
+    ``map`` evaluates the points of each ``ask(batch_size)`` (#113): pass
+    ``ProcessPoolExecutor().map``, a Dask/Ray map, or any function with the signature of the
+    built-in ``map``, so expensive oracles run in parallel. The oracle must then be picklable
+    (a module-level function, not a lambda).
+
     Remaining keyword arguments go to :class:`Barycenter`.
     """
+    map_fn: Callable = builtins.map if map is None else map
     if restarts < 0:
         raise ValueError("restarts must be >= 0.")
     if restart_from not in ("best", "perturbed"):
@@ -655,6 +664,7 @@ def minimize(
             ftol=ftol,
             min_ess=min_ess,
             callback=callback,
+            map_fn=map_fn,
         )
         total_calls += calls
         total_nit += nit

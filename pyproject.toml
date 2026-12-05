@@ -39,6 +39,7 @@ dev = [
     "tox-uv>=1.0",
     "mypy>=1.10",
     "matplotlib>=3.7",
+    "scipy>=1.10",
 ]
 benchmarks = ["scipy>=1.10", "cma>=3.3", "matplotlib>=3.7"]
 docs = [
@@ -59,6 +60,10 @@ python_version = "3.10"
 warn_unused_ignores = true
 warn_redundant_casts = true
 check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = ["scipy.*", "cma.*"]
+ignore_missing_imports = true
 
 [tool.black]
 line-length = 100

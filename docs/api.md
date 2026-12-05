@@ -8,6 +8,14 @@
 
 ::: pybary.core.BaryResult
 
+## Parallel search
+
+::: pybary.parallel.parallel_minimize
+
+## SciPy interface
+
+::: pybary.scipy_method.scipy_method
+
 ## Functional interface
 
 ::: pybary.pybary.bary_recursive

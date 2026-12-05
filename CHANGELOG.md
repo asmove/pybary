@@ -12,6 +12,12 @@
 - `minimize(..., restarts=k)` with `restart_from="best"|"perturbed"`, `restart_sigma_factor`,
   `restart_sigma_max`; `BaryResult.runs` summarizes each run (#111).
 - Benchmark variants `bary+auto-sigma`, `bary+norm+auto`, `bary+norm+auto+restarts`.
+- `scipy_method`: custom method for `scipy.optimize.minimize` returning an `OptimizeResult`, with
+  `args`, bounds (box projection), callbacks and option aliases (#112).
+- `parallel_minimize` (independent searches in a process pool, merged) and
+  `minimize(..., map=...)` to evaluate each batch in parallel; `averaged` is now picklable (#113).
+- `examples/adaptive_control.py`: direct adaptive control with a drifting plant, the application
+  proposed in the overview (#114).
 
 ### Fixed
 - Complex `nu`: the default `cancel_tol` is now 0.5. Near-cancelling weights made the complex
