@@ -148,7 +148,8 @@ def test_schedule_receives_evaluation_count():
         return 1.0
 
     minimize(quad, [0, 0], iterations=5, nu=nu, rng=0)
-    assert calls == [0, 1, 2, 3, 4]
+    # one extra call at construction detects real vs complex nu
+    assert calls[-5:] == [0, 1, 2, 3, 4]
 
 
 # ------------------------------------------------------------------ #82 projection
@@ -329,3 +330,118 @@ def test_forgetting_factor_tracks_moving_optimum():
     from examples.tracking import tracking_error
 
     assert tracking_error(0.9, steps=2000) < 0.5 * tracking_error(1.0, steps=2000)
+
+
+# ------------------------------------------------------------------ #88 complex nu
+def far_and_near_points():
+    near = np.linspace(1.5, 2.5, 21)
+    far = np.linspace(4.0, 6.0, 201)  # steep region: f'(x) in [4, 8]
+    return np.r_[near, far][:, None]
+
+
+def parabola(x):
+    return float(np.sum((np.asarray(x) - 2.0) ** 2))
+
+
+def test_complex_nu_discounts_high_gradient_measurements():
+    # Theorem 3: away from critical points the phase rotates fast and contributions cancel
+    xs = far_and_near_points()
+    fs = [parabola(x) for x in xs]
+    real, cplx = Barycenter([1.0], nu=0.1), Barycenter([1.0], nu=0.1 + 5j)
+    real.tell(xs, fs)
+    cplx.tell(xs, fs)
+    assert abs(real.xhat[0] - 2) > 2  # pulled toward the far, steep points
+    assert abs(cplx.xhat[0] - 2) < 0.25
+
+
+def test_complex_batch_matches_definition():
+    xs = far_and_near_points()
+    nu = 0.3 + 2j
+    w = np.exp(-nu * np.array([parabola(x) for x in xs]))
+    eta = (w @ xs) / w.sum()
+    opt = Barycenter([1.0], nu=nu)
+    opt.tell(xs, [parabola(x) for x in xs])
+    assert_allclose(opt.eta, eta)
+    assert_allclose(opt.xhat, np.abs(eta))
+    assert opt.log_m == pytest.approx(np.log(abs(w.sum())))
+
+
+def test_complex_recursive_search_reduces_bias():
+    def mean_error(nu):
+        xs = [minimize(parabola, [0.5, 0.5], iterations=2000, nu=nu, rng=s).x for s in range(5)]
+        return np.linalg.norm(np.mean(xs, axis=0) - 2)
+
+    assert mean_error(1 + 5j) < mean_error(1.0)
+    assert mean_error(1 + 5j) < 0.05
+
+
+def test_complex_keeps_points_nonnegative_and_merges_before_modulus():
+    a = Barycenter([0.5], nu=1 + 3j, sigma=2.0, rng=0)
+    b = Barycenter([0.5], nu=1 + 3j, sigma=2.0, rng=1)
+    pts_a, pts_b = [], []
+    for opt, store in ((a, pts_a), (b, pts_b)):
+        for _ in range(100):
+            xs = opt.ask(1)
+            assert np.all(xs >= 0)
+            store.append(xs[0])
+            opt.tell(xs, [parabola(xs[0])])
+    merged = a.merge(b)
+    full = Barycenter([0.5], nu=1 + 3j)
+    full.tell(np.vstack([pts_a, pts_b]), [parabola(x) for x in np.vstack([pts_a, pts_b])])
+    # without rejections, merging equals the batch over the union
+    if a.n_rejected == b.n_rejected == full.n_rejected == 0:
+        assert_allclose(merged.eta, full.eta)
+    assert np.all(merged.xhat >= 0)
+    assert merged.gradient_estimate() is None
+
+
+def test_complex_cancellation_guard_and_validation():
+    opt = Barycenter([1.0], nu=1e-8 + 1j * np.pi)
+    opt.tell([[1.0], [3.0]], [0.0, 1.0])  # second weight ~ -1 cancels the first
+    assert opt.n_rejected == 1
+    assert_allclose(opt.xhat, [1.0])
+    with pytest.raises(ValueError, match="real-nu"):
+        opt.merge(Barycenter([1.0]))
+    with pytest.raises(ValueError, match="only available for real"):
+        Barycenter([1.0], nu=1 + 1j, adapt_covariance=True)
+    with pytest.raises(ValueError, match="positive"):
+        Barycenter([1.0], nu=-1 + 1j)
+
+
+# ------------------------------------------------------------------ #90 covariance
+def test_weighted_covariance_matches_batch():
+    rng = np.random.default_rng(0)
+    xs = rng.normal(size=(200, 2)) * [1.0, 0.2]
+    fs = np.array([quad(x) for x in xs])
+    opt = Barycenter(xs[0], nu=0.5, adapt_covariance=True)
+    opt.tell(xs, fs)
+    w = np.exp(-0.5 * (fs - fs.min()))
+    w /= w.sum()
+    mu = w @ xs
+    cov = (xs - mu).T @ np.diag(w) @ (xs - mu)
+    assert_allclose(opt.xhat, mu)
+    assert_allclose(opt.C, cov, atol=1e-12)
+
+
+def test_adapted_curiosity_and_merge_covariance():
+    opt = Barycenter([0.0, 0.0], sigma=0.3, adapt_covariance=True, rng=0)
+    assert opt.curiosity_covariance() is None  # warm-up with isotropic sigma
+    for _ in range(300):
+        xs = opt.ask(2)
+        opt.tell(xs, [quad(x) for x in xs])
+    cov = opt.curiosity_covariance()
+    assert cov.shape == (2, 2)
+    assert np.all(np.linalg.eigvalsh(cov) >= opt.sigma_min**2 - 1e-15)
+    assert_allclose(opt.xhat, [1, -2], atol=0.2)
+    assert opt.gradient_estimate() is not None
+
+    # merging covariances equals the covariance of the union
+    rng = np.random.default_rng(1)
+    pa, pb = rng.normal(size=(50, 2)), rng.normal(size=(70, 2)) + 1
+    a = Barycenter(pa[0], nu=0.5, adapt_covariance=True)
+    b = Barycenter(pb[0], nu=0.5, adapt_covariance=True)
+    u = Barycenter(pa[0], nu=0.5, adapt_covariance=True)
+    a.tell(pa, [quad(x) for x in pa])
+    b.tell(pb, [quad(x) for x in pb])
+    u.tell(np.vstack([pa, pb]), [quad(x) for x in np.vstack([pa, pb])])
+    assert_allclose(a.merge(b).C, u.C, atol=1e-10)

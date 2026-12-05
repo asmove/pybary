@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (unreleased)
 
 ### Fixed
 - `bary_recursive` no longer turns the estimate into a `(1, n)` array; index-based oracles work (#72).
@@ -30,6 +30,10 @@
 - `PartialOracle` for objectives written as sums of terms (#86).
 - `examples/tracking.py`: tracking a moving optimum with the forgetting factor (#87).
 - `Barycenter.gradient_estimate()` via Stein's identity (#89).
+- Complex `nu` (stationary-phase variant): componentwise modulus of the complex barycenter,
+  nonnegative test points, cancellation guard, exact merge before the modulus (#88).
+- Experimental `adapt_covariance` with recursive weighted covariance (#90).
+- Benchmark suite in `benchmarks/` with results (#91).
 
 ### Added (fixes phase)
 - `rng` parameter (seed or `numpy.random.Generator`) in `bary_recursive` (#78).
