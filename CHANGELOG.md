@@ -14,7 +14,7 @@
 - **Behavior change:** the curiosity mean is now `+zeta * (previous barycenter step)`, as in the
   paper (`0 < zeta < 1` damps oscillations). It was `-zeta * step` before. Runs with the default
   `zeta = 0` are unaffected (#77).
-- Supports Python 3.9+ and numpy >= 1.22 (including numpy 2.x); the exact `numpy==1.24.1` pin and
+- Supports Python 3.10+ (3.9 reached end of life) and numpy >= 1.22 (including numpy 2.x); the exact `numpy==1.24.1` pin and
   the `<3.12` cap were removed (#76).
 
 ### Added
