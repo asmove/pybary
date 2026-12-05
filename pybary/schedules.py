@@ -1,10 +1,14 @@
-"""Schedules for the weight exponent ``nu`` (#81).
+"""Schedules for the weight exponent ``nu`` (#81) and the curiosity ``sigma`` (#96).
 
-By Laplace's method the barycenter tends to the minimizer as ``nu -> inf``, so increasing
-``nu`` over time reduces the averaging bias. A schedule is any callable
-``nu(n_evals) -> float``.
+A schedule is any callable ``value(n_evals) -> float``; the helpers below work for both.
 
-Note: weights already accumulated keep the ``nu`` that was current when they were
+- ``nu``: by Laplace's method the barycenter tends to the minimizer as ``nu -> inf``, so
+  increasing ``nu`` over time reduces the averaging bias.
+- ``sigma``: shrinking the curiosity over time is what every experiment of the 2021 overview
+  (arXiv:2102.10467) does, e.g. ``linear(2, 0.4, 80)``, ``geometric(2.4, 0.966)`` or
+  ``geometric(1, 0.982)``.
+
+Note for ``nu``: weights already accumulated keep the ``nu`` that was current when they were
 recorded; only new test points use the new value. This is a heuristic (the history of
 objective values is not stored to reweight past points).
 """

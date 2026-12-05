@@ -34,6 +34,12 @@
   nonnegative test points, cancellation guard, exact merge before the modulus (#88).
 - Experimental `adapt_covariance` with recursive weighted covariance (#90).
 - Benchmark suite in `benchmarks/` with results (#91).
+- `sigma` accepts a schedule `sigma(n_evals)`; the gradient estimate uses the sigma of each
+  point's `ask` (#96).
+- `examples/overview_experiments.py` reproducing the three experiments of the 2021 overview
+  (#97).
+- Benchmark variants `bary+momentum` and `bary+sigma-decay`; observations kept in
+  `benchmarks/OBSERVATIONS.md` (#98).
 
 ### Added (fixes phase)
 - `rng` parameter (seed or `numpy.random.Generator`) in `bary_recursive` (#78).

@@ -94,6 +94,20 @@ def bary_schedule(rec, x0, budget, seed):
     return res.x
 
 
+def bary_momentum(rec, x0, budget, seed):
+    res = minimize(
+        rec, x0, max_evals=budget, iterations=budget, nu=1.0, sigma=0.5, zeta=0.6, rng=seed
+    )
+    return res.x
+
+
+def bary_sigma_decay(rec, x0, budget, seed):
+    # sigma from 0.5 down to 0.05 over the budget (geometric), as in the overview's experiments
+    sigma = schedules.geometric(0.5, 0.1 ** (1.0 / budget))
+    res = minimize(rec, x0, max_evals=budget, iterations=budget, nu=1.0, sigma=sigma, rng=seed)
+    return res.x
+
+
 def bary_adaptive(rec, x0, budget, seed):
     res = minimize(
         rec,
@@ -160,6 +174,8 @@ def random_search(rec, x0, budget, seed):
 METHODS = {
     "bary": bary_default,
     "bary+schedule": bary_schedule,
+    "bary+momentum": bary_momentum,
+    "bary+sigma-decay": bary_sigma_decay,
     "bary+adaptive-cov": bary_adaptive,
     "bary+complex-nu": bary_complex,
     "nelder-mead": nelder_mead,
@@ -234,6 +250,7 @@ def summarize(rows: list[Row], budget_per_dim: int, seeds: int, out_dir: Path) -
         "All minima are 0. Lower is better; **bold** is the best per row.",
         "",
         "Barycenter settings: `nu=1`, `sigma=0.5`; schedule = geometric `nu` up to 100; "
+        "momentum = `zeta=0.6`; sigma-decay = geometric `sigma` from 0.5 to 0.05 over the budget; "
         "adaptive-cov = `adapt_covariance=True`; complex-nu = `nu=1+2j` on the shifted "
         "variable `x + 5` (the variant needs nonnegative coordinates). "
         "Settings are the same for every function (no per-problem tuning).",
@@ -274,6 +291,9 @@ def summarize(rows: list[Row], budget_per_dim: int, seeds: int, out_dir: Path) -
         + " |"
     )
     text = "\n".join(lines) + "\n"
+    notes = Path(__file__).parent / "OBSERVATIONS.md"
+    if notes.exists():
+        text += "\n" + notes.read_text()
     (out_dir / "RESULTS.md").write_text(text)
     return text
 
