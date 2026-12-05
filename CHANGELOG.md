@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0
 
 ### Fixed
 - `bary_recursive` no longer turns the estimate into a `(1, n)` array; index-based oracles work (#72).

@@ -228,5 +228,8 @@ The project uses [uv](https://docs.astral.sh/uv/):
 uv sync                          # creates .venv with the package and the dev group
 uv run pytest
 uv run pre-commit run --all-files
-uv build && uv publish           # release
 ```
+
+Releases: bump the version and push the tag (`just bump v=patch|minor|major` or
+`make bump v=...`). The tag triggers `.github/workflows/release.yaml`, which tests, builds,
+publishes to PyPI with trusted publishing and creates the GitHub Release from `CHANGELOG.md`.
