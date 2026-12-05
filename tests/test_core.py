@@ -1,0 +1,331 @@
+from __future__ import annotations
+
+import numpy as np
+import pytest
+from numpy.testing import assert_allclose
+
+from pybary import (
+    Barycenter,
+    PartialOracle,
+    averaged,
+    bary_batch,
+    bary_recursive,
+    minimize,
+    projections,
+    schedules,
+)
+
+
+def quad(x):
+    return float(np.sum((np.asarray(x) - np.array([1.0, -2.0])) ** 2))
+
+
+def asymmetric(x):
+    # minimizer at 0; much steeper on the left than on the right
+    x = float(np.asarray(x).ravel()[0])
+    return 10 * x**2 if x < 0 else 0.1 * x**2
+
+
+def reference_recursive(oracle, x0, nu, sigma, zeta, lambda_, iterations, seed):
+    """Phase-1 loop, kept as a reference for backwards compatibility."""
+    rng = np.random.default_rng(seed)
+    xhat = np.asarray(x0, dtype=float).ravel()
+    log_m = -nu * oracle(xhat)
+    step = np.zeros_like(xhat)
+    for _ in range(iterations):
+        z = rng.normal(zeta * step, sigma, size=xhat.shape)
+        log_w = -nu * oracle(xhat + z)
+        log_m = np.logaddexp(np.log(lambda_) + log_m, log_w)
+        step = z * np.exp(log_w - log_m)
+        xhat = xhat + step
+    return xhat
+
+
+# ------------------------------------------------------------------ #79 ask/tell
+def test_wrapper_matches_reference_loop():
+    args = dict(nu=3, sigma=0.5, zeta=0.3, lambda_=0.99, iterations=300)
+    _, xhat = bary_recursive(quad, [0, 0], rng=7, **args)
+    expected = reference_recursive(quad, [0, 0], seed=7, **args)
+    assert_allclose(xhat, expected, rtol=1e-10, atol=1e-12)
+
+
+def test_batch_matches_logsumexp():
+    rng = np.random.default_rng(0)
+    xs = rng.normal(size=(50, 2))
+    f = np.array([quad(x) for x in xs])
+    log_w = -2 * f + np.arange(49, -1, -1) * np.log(0.9)
+    w = np.exp(log_w - log_w.max())
+    assert_allclose(bary_batch(quad, xs, nu=2, lambda_=0.9), w @ xs / w.sum())
+
+
+def test_first_ask_returns_x0_then_random_points():
+    opt = Barycenter([3.0, 4.0], rng=0)
+    xs = opt.ask(4)
+    assert xs.shape == (4, 2)
+    assert_allclose(xs[0], [3, 4])
+    assert not np.allclose(xs[1], [3, 4])
+    assert opt.ask(2).shape == (2, 2)
+
+
+def test_tell_arbitrary_points_and_validation():
+    opt = Barycenter([0.0, 0.0])
+    opt.tell([[1.0, 1.0], [3.0, 3.0]], [0.0, 0.0])
+    assert_allclose(opt.xhat, [2, 2])
+    assert opt.n_evals == 2
+    with pytest.raises(ValueError, match="same number"):
+        opt.tell([[1.0, 1.0]], [0.0, 1.0])
+    with pytest.raises(ValueError, match="scalar"):
+        opt.tell([[1.0, 1.0]], [[1.0, 2.0]])
+
+
+def test_vectorized_ask_tell_converges():
+    opt = Barycenter([0, 0], sigma=0.3, rng=1)
+    for _ in range(300):
+        xs = opt.ask(8)
+        opt.tell(xs, [quad(x) for x in xs])
+    assert_allclose(opt.xhat, [1, -2], atol=0.1)
+
+
+def test_infinite_and_nan_values_get_zero_weight():
+    opt = Barycenter([0.0])
+    opt.tell([[0.0], [5.0], [7.0]], [0.0, np.inf, np.nan])
+    assert_allclose(opt.xhat, [0.0])
+    assert opt.n_evals == 3
+
+
+@pytest.mark.parametrize("nu", [0, -1])
+def test_nu_must_be_positive(nu):
+    with pytest.raises(ValueError, match="nu"):
+        Barycenter([0.0], nu=nu)
+
+
+# ------------------------------------------------------------------ #80 best point
+def test_best_point_tracking():
+    res = minimize(asymmetric, [2.0], iterations=300, nu=1, sigma=0.5, rng=0)
+    assert res.f_best == pytest.approx(asymmetric(res.x_best))
+    assert res.f_best <= asymmetric(res.x)
+
+
+def test_best_value_is_non_increasing():
+    opt = Barycenter([2.0], rng=0)
+    seen = []
+    for _ in range(100):
+        xs = opt.ask(1)
+        opt.tell(xs, [asymmetric(xs[0])])
+        seen.append(opt.f_best)
+    assert np.all(np.diff(seen) <= 0)
+
+
+# ------------------------------------------------------------------ #81 nu schedules
+def test_schedules():
+    lin = schedules.linear(1, 5, 4)
+    assert [lin(n) for n in (0, 2, 4, 10)] == [1, 3, 5, 5]
+    geo = schedules.geometric(1, 2, max_value=5)
+    assert [geo(n) for n in (0, 1, 2, 3)] == [1, 2, 4, 5]
+    assert schedules.constant(3)(100) == 3
+    with pytest.raises(ValueError):
+        schedules.linear(1, 2, 0)
+    with pytest.raises(ValueError):
+        schedules.geometric(0, 2)
+
+
+def test_increasing_nu_reduces_bias():
+    def error(nu):
+        errs = []
+        for seed in range(10):
+            res = minimize(asymmetric, [2.0], iterations=2000, nu=nu, sigma=0.5, rng=seed)
+            errs.append(abs(res.x[0]))
+        return np.mean(errs)
+
+    assert error(schedules.geometric(1, 1.005, max_value=200)) < error(1.0)
+
+
+def test_schedule_receives_evaluation_count():
+    calls = []
+
+    def nu(n):
+        calls.append(n)
+        return 1.0
+
+    minimize(quad, [0, 0], iterations=5, nu=nu, rng=0)
+    assert calls == [0, 1, 2, 3, 4]
+
+
+# ------------------------------------------------------------------ #82 projection
+def test_box_projection_keeps_estimate_feasible():
+    opt = Barycenter([0.5, 0.5], sigma=2.0, project=(0.0, 1.0), rng=0)
+    for _ in range(500):
+        xs = opt.ask(1)
+        assert np.all((xs >= 0) & (xs <= 1))
+        opt.tell(xs, [quad(xs[0])])
+        assert np.all((opt.xhat >= 0) & (opt.xhat <= 1))
+    # constrained minimizer of quad on the unit box is (1, 0)
+    assert_allclose(opt.xhat, [1, 0], atol=0.1)
+
+
+def test_ball_and_callable_projection():
+    proj = projections.ball([0, 0], 1.0)
+    assert_allclose(proj(np.array([3.0, 4.0])), [0.6, 0.8])
+    assert_allclose(proj(np.array([0.1, 0.1])), [0.1, 0.1])
+    res = minimize(quad, [0, 0], iterations=500, project=proj, rng=0)
+    assert np.linalg.norm(res.x) <= 1 + 1e-12
+
+
+def test_projection_validation():
+    with pytest.raises(TypeError):
+        Barycenter([0.0], project="box")
+    with pytest.raises(ValueError):
+        projections.box(1, 0)
+    with pytest.raises(ValueError):
+        projections.ball([0], -1)
+    assert_allclose(projections.nonnegative()(np.array([-1.0, 2.0])), [0, 2])
+
+
+# ------------------------------------------------------------------ #83 stopping
+def test_max_evals_is_respected():
+    res = minimize(quad, [0, 0], iterations=10_000, batch_size=3, max_evals=10, rng=0)
+    assert res.n_evals == 10  # 3 + 3 + 3 + 1 (last batch truncated)
+    assert res.reason == "max_evals"
+    res = minimize(quad, [0, 0], iterations=10_000, max_evals=12, repeats=4, rng=0)
+    assert res.n_evals == 12
+    assert res.optimizer.n_evals == 3
+
+
+def test_xtol_patience_callback_and_iterations():
+    res = minimize(quad, [0, 0], iterations=10_000, xtol=1e-3, window=20, rng=0)
+    assert res.reason == "xtol" and res.nit < 10_000
+    res = minimize(quad, [0, 0], iterations=10_000, patience=30, rng=0)
+    assert res.reason == "patience" and res.nit < 10_000
+    res = minimize(quad, [0, 0], iterations=100, callback=lambda o: o.n_evals >= 7)
+    assert res.reason == "callback" and res.nit == 7
+    res = minimize(quad, [0, 0], iterations=5, rng=0)
+    assert res.reason == "iterations" and res.nit == 5 and res.n_evals == 5
+
+
+# ------------------------------------------------------------------ #84 merge
+def test_merge_equals_batch_of_union():
+    rng = np.random.default_rng(3)
+    a_pts, b_pts = rng.normal(size=(20, 2)), rng.normal(size=(30, 2))
+    a, b = Barycenter(a_pts[0]), Barycenter(b_pts[0])
+    a.tell(a_pts, [quad(x) for x in a_pts])
+    b.tell(b_pts, [quad(x) for x in b_pts])
+    merged = a.merge(b)
+    assert_allclose(merged.xhat, bary_batch(quad, np.vstack([a_pts, b_pts]), nu=3))
+    assert merged.n_evals == 50
+    assert merged.f_best == min(a.f_best, b.f_best)
+
+
+def test_merge_is_associative_and_commutative():
+    parts = []
+    for seed in range(3):
+        opt = Barycenter([0, 0], rng=seed)
+        for _ in range(50):
+            xs = opt.ask(1)
+            opt.tell(xs, [quad(xs[0])])
+        parts.append(opt)
+    a, b, c = parts
+    left = a.merge(b).merge(c)
+    right = a.merge(b.merge(c))
+    swapped = c.merge(a).merge(b)
+    assert_allclose(left.xhat, right.xhat)
+    assert_allclose(left.xhat, swapped.xhat)
+    assert_allclose(Barycenter.merge_all(parts).xhat, left.xhat)
+    assert left.log_m == pytest.approx(right.log_m)
+
+
+def test_merge_dimension_mismatch_and_empty():
+    with pytest.raises(ValueError):
+        Barycenter([0.0]).merge(Barycenter([0.0, 0.0]))
+    empty = Barycenter([0.0]).merge(Barycenter([0.0]))
+    assert empty.log_m == -np.inf
+
+
+# ------------------------------------------------------------------ #85 noise
+def test_averaged_oracle():
+    calls = []
+
+    def noisy(x):
+        calls.append(1)
+        return 1.0 + len(calls) % 2  # alternates 2, 1
+
+    mean = averaged(noisy, 4)
+    assert mean(0) == pytest.approx(1.5)
+    assert len(calls) == 4
+    assert averaged(noisy, 1) is noisy
+    with pytest.raises(ValueError):
+        averaged(noisy, 0)
+
+
+def test_repeats_reduce_noise_error():
+    def run(repeats):
+        errs = []
+        for seed in range(8):
+            noise = np.random.default_rng(100 + seed)
+
+            def noisy(x):
+                return quad(x) + noise.normal(0, 2.0)
+
+            res = minimize(noisy, [0, 0], max_evals=4000, repeats=repeats, nu=1, rng=seed)
+            errs.append(np.linalg.norm(res.x - [1, -2]))
+        return np.mean(errs)
+
+    assert run(8) < run(1)
+
+
+# ------------------------------------------------------------------ #86 partial
+def test_partial_oracle_is_unbiased_and_cyclic():
+    centers = np.array([[0.0], [2.0], [4.0]])
+
+    def term(x, j):
+        return float(np.sum((np.asarray(x) - centers[j]) ** 2))
+
+    po = PartialOracle(term, 3, rng=0)
+    x = np.array([1.0])
+    assert np.mean([po(x) for _ in range(6000)]) == pytest.approx(po.full(x), rel=0.05)
+
+    cyc = PartialOracle(term, 3, order="cyclic", scale=1)
+    assert [cyc(x) for _ in range(3)] == [term(x, 0), term(x, 1), term(x, 2)]
+
+    # moderately heterogeneous terms + forgetting factor: converges to the mean of centers.
+    # (With very heterogeneous terms the lucky low-value draws dominate; see README.)
+    mild = np.array([[1.5], [2.0], [2.5]])
+
+    def mild_term(x, j):
+        return float(np.sum((np.asarray(x) - mild[j]) ** 2))
+
+    for seed in range(3):
+        po = PartialOracle(mild_term, 3, rng=seed)
+        res = minimize(po, [0.0], iterations=3000, nu=0.5, lambda_=0.99, rng=seed)
+        assert abs(res.x[0] - 2.0) < 0.25
+
+    with pytest.raises(ValueError):
+        PartialOracle(term, 0)
+    with pytest.raises(ValueError):
+        PartialOracle(term, 3, order="shuffled")
+
+
+# ------------------------------------------------------------------ #89 gradient
+def test_gradient_estimate_on_linear_function():
+    g = np.array([2.0, -1.0])
+    opt = Barycenter([0.0, 0.0], nu=1.0, sigma=0.2, rng=0, grad_window=20_000)
+    assert opt.gradient_estimate() is None
+    xs = opt.ask(20_000)  # single ask: center is fixed, Stein's identity is exact
+    opt.tell(xs, xs @ g)
+    assert_allclose(opt.gradient_estimate(), g, atol=0.1)
+
+
+def test_gradient_estimate_points_downhill_during_search():
+    opt = Barycenter([3.0, 3.0], nu=1.0, sigma=0.3, rng=0)
+    for _ in range(30):
+        xs = opt.ask(1)
+        opt.tell(xs, [quad(xs[0])])
+    g = opt.gradient_estimate()
+    true = 2 * (opt.xhat - np.array([1.0, -2.0]))
+    assert g @ true > 0
+
+
+# ------------------------------------------------------------------ #87 tracking
+def test_forgetting_factor_tracks_moving_optimum():
+    from examples.tracking import tracking_error
+
+    assert tracking_error(0.9, steps=2000) < 0.5 * tracking_error(1.0, steps=2000)

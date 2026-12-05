@@ -18,5 +18,19 @@
   the `<3.12` cap were removed (#76).
 
 ### Added
+- `Barycenter` class with an ask/tell interface; `bary_recursive` and `bary_batch` are now thin
+  wrappers over it (#79).
+- `minimize()` returning a `BaryResult` with the best evaluated point `x_best`/`f_best` (#80)
+  and stopping criteria `max_evals`, `xtol`, `patience`, `callback` (#83).
+- `nu` accepts a schedule `nu(n_evals)`; `pybary.schedules` with `linear`, `geometric`,
+  `constant` (#81).
+- `project=` for convex constraints; `pybary.projections` with `box`, `ball`, `nonnegative` (#82).
+- `Barycenter.merge` / `merge_all` to combine independent searches (#84).
+- `repeats=` in `minimize` and `pybary.averaged` for noisy oracles; README guidance on `nu` (#85).
+- `PartialOracle` for objectives written as sums of terms (#86).
+- `examples/tracking.py`: tracking a moving optimum with the forgetting factor (#87).
+- `Barycenter.gradient_estimate()` via Stein's identity (#89).
+
+### Added (fixes phase)
 - `rng` parameter (seed or `numpy.random.Generator`) in `bary_recursive` (#78).
 - `lambda_` (forgetting factor) in `bary_batch`, matching what its docstring described (#78).

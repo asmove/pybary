@@ -1,41 +1,34 @@
 #!/usr/bin/env python
+"""Minimal pybary examples: functional API, minimize() and ask/tell."""
+
 from __future__ import annotations
 
-from numpy import array
-from numpy.linalg import norm
-from numpy.random import normal
+import numpy as np
 
-from pybary import bary_batch, bary_recursive
+from pybary import Barycenter, bary_batch, bary_recursive, minimize
 
 
-# Oracle function
 def oracle(x):
-    return norm(x)
+    return float(np.sum((np.asarray(x) - np.array([1.0, -2.0])) ** 2))
 
 
-# Initial point
-x0 = array([1, 1])
+x0 = np.array([0.0, 0.0])
 
-# Batch points for batch barycenter version
-mu_x = 0
-sigma_x = 1
-size_x = [1000, 2]
+# Batch barycenter of random test points
+xs = np.random.default_rng(0).normal(0, 2, size=(1000, 2))
+print("Batch     :", bary_batch(oracle, xs, nu=5))
 
-xs = normal(mu_x, sigma_x, size_x)
+# Recursive barycenter (original functional API)
+_, xhat = bary_recursive(oracle, x0, nu=5, sigma=0.5, iterations=1000, rng=0)
+print("Recursive :", xhat)
 
-# Hyperparameters
-nu = 5
-sigma = 0.5
-zeta = 0
-lambda_ = 1
-n_iters = 1000
+# minimize(): stopping criteria, best point, constraints
+res = minimize(oracle, x0, iterations=5000, xtol=1e-3, project=(-1.5, 1.5), rng=0)
+print("minimize  :", res.x, "best:", res.x_best, f"({res.reason}, {res.n_evals} evals)")
 
-# Recursive run
-xhat_recursive = bary_recursive(oracle, x0, nu, sigma, zeta, lambda_, n_iters)
-
-# Batch run
-xhat_batch = bary_batch(oracle, xs, nu)
-
-# Results
-print("Batch result     : " + str(xhat_batch))
-print("Recursive result : " + str(xhat_recursive))
+# ask/tell: you decide when and how the oracle is evaluated
+opt = Barycenter(x0, nu=5, sigma=0.5, rng=0)
+for _ in range(200):
+    points = opt.ask(4)
+    opt.tell(points, [oracle(p) for p in points])
+print("ask/tell  :", opt.xhat)
