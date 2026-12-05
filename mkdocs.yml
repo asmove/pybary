@@ -23,6 +23,7 @@ nav:
   - Examples: examples.md
   - API reference: api.md
   - Benchmarks: benchmarks.md
+  - "Analysis: complex nu": complex_nu.md
   - Changelog: changelog.md
 
 markdown_extensions:
@@ -47,3 +48,7 @@ plugins:
             show_root_heading: true
             members_order: source
             filters: ["!^_"]
+
+extra_javascript:
+  - javascripts/mathjax.js
+  - https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js
