@@ -174,6 +174,9 @@ Shrinking too fast traps the search (slightly worse on Ackley in high dimension)
 decay to your evaluation budget. `examples/overview_experiments.py` reproduces the overview's three
 2-D experiments with and without decay.
 
+The [convergence theory page](https://asmove.github.io/pybary/convergence/) explains why: with a
+fixed `sigma` the distance the estimate can travel grows only like `sigma * sqrt(dim) * log(n)`.
+
 ### Bias and `nu` schedules
 
 The barycenter is an average, so with objectives that are asymmetric around the minimum it is

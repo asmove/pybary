@@ -24,6 +24,7 @@ nav:
   - API reference: api.md
   - Benchmarks: benchmarks.md
   - "Analysis: complex nu": complex_nu.md
+  - "Theory: convergence (real nu)": convergence.md
   - Changelog: changelog.md
 
 markdown_extensions:
